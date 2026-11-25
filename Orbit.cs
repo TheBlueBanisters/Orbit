@@ -18,18 +18,21 @@ sealed class Shelf : Form
         public Point Position;
     }
     readonly List<Entry> items=new List<Entry>();
-    readonly Dictionary<string,Icon> icons=new Dictionary<string,Icon>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string,Bitmap> icons=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
     readonly string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Orbit","shelf.xml");
+    readonly Image chassis=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Chassis"));
+    readonly Image wordmark=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Wordmark"));
     readonly NotifyIcon tray=new NotifyIcon();
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolTip tip=new ToolTip();
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=2000 };
-    readonly ToolStripMenuItem remove=new ToolStripMenuItem("移出暂存区"),pin=new ToolStripMenuItem("始终置顶");
-    readonly Color cyan=Color.FromArgb(102,229,211), amber=Color.FromArgb(247,171,80);
+    readonly ToolStripMenuItem remove=new ToolStripMenuItem("移出暂存区");
+    readonly Color cyan=Color.FromArgb(104,225,218);
     readonly EventWaitHandle reveal;
     float scale=1;
     int scroll;
-    Entry selected,hover,held;
+    Entry selected,hover,held,exporting;
+    bool returned;
     Point grab,down,original;
     bool moving,dragging,obstructed,autoArrangeConflict;
     string loadError;
@@ -40,6 +43,21 @@ sealed class Shelf : Form
     }
     [DllImport("OrbitLayout.dll")] static extern int CheckCorner(Edges panel,Edges work,int mode,out int blocked);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("OrbitLayout.dll")] static extern IntPtr DesktopHost();
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetParent(IntPtr hwnd,IntPtr parent);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd,int index);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd,int index,int value);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point p);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get {
+            var p=base.CreateParams;
+            p.ExStyle|=0x08000080; // No activation or taskbar button.
+            return p;
+        }
+    }
     [STAThread]
     static void Main() {
         bool first;
@@ -55,22 +73,16 @@ sealed class Shelf : Form
         reveal=signal; Text="Orbit"; FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual; ShowInTaskbar=false; DoubleBuffered=true;
         AllowDrop=true; AutoScaleMode=AutoScaleMode.None; BackColor=Color.FromArgb(19,26,34);
-        Opacity=0;
+        Region=new Region(Rectangle.Empty);
         LoadItems(); DockCorner();
         tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit 桌面暂存区"; tray.Visible=true;
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
-        menu.Items.Add(remove); menu.Items.Add(pin);
+        menu.Items.Add(remove);
         var manual=menu.Items.Add("关闭桌面自动排列并腾出右上角",null,delegate { CheckLayout(2); });
-        remove.Click+=delegate {
-            var old=selected; int index=items.IndexOf(old); if(index<0) return;
-            items.RemoveAt(index);
-            if(!Save()) items.Insert(index,old); else if(icons.ContainsKey(old.Path)) { icons[old.Path].Dispose(); icons.Remove(old.Path); }
-            selected=hover=null; SetScroll(scroll); Invalidate();
-        };
-        pin.Click+=delegate { TopMost=!TopMost; if(!Save()) TopMost=!TopMost; };
+        remove.Click+=delegate { RemoveEntry(selected); };
         menu.Items.Add("隐藏到托盘",null,delegate { Hide(); });
         menu.Items.Add("退出 Orbit",null,delegate { Close(); });
-        menu.Opening+=delegate { pin.Checked=TopMost; remove.Visible=selected!=null; manual.Visible=autoArrangeConflict; };
+        menu.Opening+=delegate { remove.Visible=selected!=null; manual.Visible=autoArrangeConflict; };
         tray.ContextMenuStrip=menu;
         tray.MouseDown+=delegate { selected=null; };
         tray.MouseClick+=delegate(object s,MouseEventArgs e){ if(e.Button==MouseButtons.Left) Reveal(); };
@@ -82,7 +94,7 @@ sealed class Shelf : Form
     void LoadItems() {
         if(!File.Exists(file)) return;
         try {
-            var root=XElement.Load(file); TopMost=(bool?)root.Attribute("topmost")==true;
+            var root=XElement.Load(file);
             foreach(var node in root.Elements("entry")) {
                 if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,node.Value))) continue;
                 int index=items.Count;
@@ -93,7 +105,7 @@ sealed class Shelf : Form
     bool Save() {
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
-            var root=new XElement("orbit",new XAttribute("topmost",TopMost),items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
+            var root=new XElement("orbit",items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
             root.Save(file+".tmp");
             if(File.Exists(file)) File.Replace(file+".tmp",file,file+".bak"); else File.Move(file+".tmp",file);
             return true;
@@ -106,20 +118,37 @@ sealed class Shelf : Form
         scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/W,area.Height*.43f/H)));
         int w=(int)Math.Round(W*scale),h=(int)Math.Round(H*scale);
         var target=new Rectangle(area.Right-w,area.Top,w,h);
-        if(Bounds!=target) Bounds=target;
+        var host=DesktopHost();
+        if(host==IntPtr.Zero) return;
+        if(GetParent(Handle)!=host) {
+            SetWindowLong(Handle,-16,(GetWindowLong(Handle,-16)&0x7fffffff)|0x40000000);
+            SetParent(Handle,host);
+        }
+        if(RectangleToScreen(ClientRectangle)!=target) {
+            var pos=target.Location; ScreenToClient(host,ref pos);
+            SetWindowPos(Handle,IntPtr.Zero,pos.X,pos.Y,w,h,0x10);
+        }
     }
     void CheckLayout(int mode=1) {
         DockCorner();
         int blocked;
-        int result=CheckCorner(new Edges(Bounds),new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked);
+        int result=CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked);
         autoArrangeConflict=result==1 && blocked>0;
-        bool ok=result>=0 && blocked==0;
+        var host=DesktopHost();
+        bool ok=host!=IntPtr.Zero && GetParent(Handle)==host && result>=0 && blocked==0;
         if(!ok && !obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中切换为手动排列。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
-        obstructed=!ok; double opacity=ok?1:0; if(Opacity!=opacity) Opacity=opacity;
+        obstructed=!ok; if(ok && Region!=null) Region=null; else if(!ok && Region==null) Region=new Region(Rectangle.Empty);
     }
-    void Reveal() { Show(); WindowState=FormWindowState.Normal; CheckLayout(); if(!obstructed) Activate(); }
+    void Reveal() { Show(); CheckLayout(); }
+    void RemoveEntry(Entry entry) {
+        int index=items.IndexOf(entry); if(index<0) return;
+        items.RemoveAt(index);
+        if(!Save()) items.Insert(index,entry);
+        else if(icons.ContainsKey(entry.Path)) { icons[entry.Path].Dispose(); icons.Remove(entry.Path); }
+        selected=hover=null; SetScroll(scroll);
+    }
     protected override void Dispose(bool disposing) {
-        if(disposing) { timer.Dispose(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose(); }
+        if(disposing) { timer.Dispose(); chassis.Dispose(); wordmark.Dispose(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose(); }
         base.Dispose(disposing);
     }
     Point Logical(Point p) { return new Point((int)(p.X/scale),(int)(p.Y/scale)); }
@@ -148,6 +177,10 @@ sealed class Shelf : Form
         base.OnDragDrop(e); dragging=false; Invalidate();
         var files=e.Data.GetData(DataFormats.FileDrop) as string[]; if(files==null) return;
         Point p=Canvas(PointToClient(new Point(e.X,e.Y))); p.Offset(-TileW/2,-18);
+        if(exporting!=null) {
+            returned=true; exporting.Position=Clamp(p); if(!Save()) exporting.Position=original;
+            return;
+        }
         int old=items.Count;
         foreach(var path in files) {
             if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,path)) || !(File.Exists(path)||Directory.Exists(path))) continue;
@@ -165,6 +198,18 @@ sealed class Shelf : Form
         base.OnMouseMove(e);
         if(held!=null) {
             if(!moving && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
+            if(!ClientRectangle.Contains(e.Location)) {
+                var item=held; held=null; item.Position=original; moving=false; Capture=false;
+                exporting=item; returned=false; Invalidate();
+                try {
+                    var data=new DataObject(DataFormats.FileDrop,new[]{item.Path});
+                    // Explorer makes a shortcut. Other drop targets can explicitly request a copy.
+                    data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Link)));
+                    var effect=DoDragDrop(data,DragDropEffects.Link | DragDropEffects.Copy);
+                    if(effect!=DragDropEffects.None && !returned) RemoveEntry(item);
+                } finally { exporting=null; dragging=false; Invalidate(); }
+                return;
+            }
             moving=true; var p=Canvas(e.Location);
             held.Position=Clamp(new Point(p.X-grab.X,Math.Min(scroll+H-Header-TileH,p.Y-grab.Y))); Invalidate(); return;
         }
@@ -189,18 +234,15 @@ sealed class Shelf : Form
             Process.Start(new ProcessStartInfo(i.Path){UseShellExecute=true});
         } catch(Exception ex) { Notify(ex.Message); }
     }
-    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
-    struct ShellInfo { public IntPtr icon; public int index; public uint attrs;
-        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string name;
-        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=80)] public string type; }
-    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path,uint attrs,out ShellInfo info,uint size,uint flags);
+    [DllImport("OrbitLayout.dll",CharSet=CharSet.Unicode)] static extern IntPtr FileIcon(string path,int pixels);
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
-    Icon ItemIcon(string path) {
-        Icon icon; if (icons.TryGetValue(path,out icon)) return icon;
-        ShellInfo info; SHGetFileInfo(path,0,out info,(uint)Marshal.SizeOf(typeof(ShellInfo)),0x100);
-        if (info.icon==IntPtr.Zero) icon=(Icon)SystemIcons.Application.Clone();
-        else { try { icon=(Icon)Icon.FromHandle(info.icon).Clone(); } finally { DestroyIcon(info.icon); } }
-        icons[path]=icon; return icon;
+    Bitmap ItemIcon(string path) {
+        Bitmap bitmap;
+        if(icons.TryGetValue(path,out bitmap)) return bitmap;
+        IntPtr handle=FileIcon(path,(int)Math.Ceiling(32*scale));
+        if(handle==IntPtr.Zero) bitmap=SystemIcons.Application.ToBitmap();
+        else { try { using(var icon=Icon.FromHandle(handle)) bitmap=icon.ToBitmap(); } finally { DestroyIcon(handle); } }
+        icons[path]=bitmap; return bitmap;
     }
     void Label(Graphics g,string value,float size,Color color,RectangleF box,bool center) {
         using (var font=new Font(center ? "Microsoft YaHei UI" : "Consolas",size,FontStyle.Regular,GraphicsUnit.Pixel))
@@ -211,29 +253,27 @@ sealed class Shelf : Form
 
     protected override void OnPaint(PaintEventArgs e) {
         var g=e.Graphics; g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var fill=new LinearGradientBrush(new Rectangle(0,0,W,H),Color.FromArgb(32,44,54),Color.FromArgb(13,21,28),48f))
-        using(var edge=new Pen(Color.FromArgb(70,93,101)))
-        using(var faint=new Pen(Color.FromArgb(42,57,65)))
+        g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+        using(var edge=new Pen(Color.FromArgb(69,120,127)))
         using(var bright=new Pen(cyan,2))
-        using(var hot=new SolidBrush(amber))
-        using(var shell=new SolidBrush(Color.FromArgb(30,41,49))) {
-            g.FillRectangle(fill,0,0,W,H); g.FillRectangle(shell,0,0,W,Header);
-            g.DrawLines(bright,new[]{new Point(15,29),new Point(24,13),new Point(37,13),new Point(28,29),new Point(15,29)});
-            g.FillRectangle(hot,32,25,5,4);
-            Label(g,"ORBIT",22,Color.White,new RectangleF(44,2,105,37),false);
-            Label(g,items.Count.ToString("00"),14,cyan,new RectangleF(W-91,3,42,36),false);
-            for(int n=0;n<3;n++) g.FillRectangle(hot,W-33+n*6,20,3,3);
-            g.DrawLine(edge,0,Header-1,W,Header-1); g.DrawLine(bright,0,Header-1,76,Header-1);
-            for(int y=Header+12;y<H;y+=14) for(int x=10;x<W;x+=14) g.DrawLine(faint,x,y,x+1,y);
+        using(var hot=new SolidBrush(cyan))
+        using(var shell=new SolidBrush(Color.FromArgb(140,39,74,79))) {
+            g.DrawImage(chassis,new Rectangle(0,0,W,H));
+            float markHeight=21f;
+            g.DrawImage(wordmark,new RectangleF(18,10,markHeight*wordmark.Width/wordmark.Height,markHeight));
+            Label(g,items.Count.ToString("00"),12,Color.FromArgb(161,204,205),new RectangleF(W-75,5,30,30),false);
+            for(int n=0;n<3;n++) g.FillEllipse(hot,W-34+n*5,19,2.2f,2.2f);
             if(items.Count==0) {
-                g.DrawEllipse(edge,W/2-14,89,28,28); g.DrawLine(bright,W/2-6,103,W/2+6,103); g.DrawLine(bright,W/2,97,W/2,109);
-                Label(g,dragging?"松开以添加":"拖入文件或文件夹",15,Color.FromArgb(184,204,210),new RectangleF(0,124,W,27),true);
+                var center=new Point(W/2,103);
+                g.DrawPolygon(edge,new[]{new Point(center.X-13,99),new Point(center.X-6,92),new Point(center.X+7,92),new Point(center.X+13,99),new Point(center.X+13,108),new Point(center.X+6,115),new Point(center.X-7,115),new Point(center.X-13,108)});
+                g.DrawLine(bright,W/2-5,103,W/2+5,103); g.DrawLine(bright,W/2,98,W/2,108);
+                Label(g,dragging?"松开以添加":"拖入文件或文件夹",14,Color.FromArgb(171,200,203),new RectangleF(0,124,W,27),true);
             }
             var state=g.Save(); g.SetClip(new Rectangle(0,Header,W,H-Header)); g.TranslateTransform(0,Header-scroll);
             foreach(var i in items) {
                 var r=Box(i); if(r.Bottom<scroll || r.Top>scroll+H-Header) continue;
                 if(i==hover || i==held) { g.FillRectangle(shell,r); g.DrawLine(bright,r.Left+8,r.Bottom-1,r.Right-8,r.Bottom-1); }
-                g.DrawIcon(ItemIcon(i.Path),new Rectangle(r.X+20,r.Y+2,32,32));
+                g.DrawImage(ItemIcon(i.Path),new Rectangle(r.X+20,r.Y+2,32,32));
                 var name=Path.GetFileName(i.Path);
                 if(i.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)) name=Path.GetFileNameWithoutExtension(i.Path);
                 Label(g,string.IsNullOrEmpty(name)?i.Path:name,12,Color.White,new RectangleF(r.X,r.Y+34,TileW,22),true);
@@ -243,8 +283,8 @@ sealed class Shelf : Form
                 float view=H-Header,extent=view+MaxScroll();
                 g.DrawLine(bright,W-3,Header+view*scroll/extent,W-3,Header+view*(scroll+view)/extent);
             }
-            g.DrawRectangle(dragging?bright:edge,0,0,W-1,H-1);
-            for(int k=0;k<4;k++) g.DrawLine(edge,9+k*6,H-4,13+k*6,H-8);
+            if(dragging) g.DrawRectangle(bright,6,Header,W-13,H-Header-8);
+
         }
     }
 }

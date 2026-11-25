@@ -6,8 +6,38 @@
 #include <limits>
 #include <algorithm>
 #include <wrl/client.h>
+#include <commoncontrols.h>
 
 using Microsoft::WRL::ComPtr;
+
+static BOOL CALLBACK locateView(HWND root, LPARAM result) {
+    HWND view=FindWindowExW(root,nullptr,L"SHELLDLL_DefView",nullptr);
+    HWND list=view ? FindWindowExW(view,nullptr,L"SysListView32",L"FolderView") : nullptr;
+    if (!list) return TRUE;
+    *reinterpret_cast<HWND*>(result)=view;
+    return FALSE;
+}
+
+extern "C" __declspec(dllexport) HWND WINAPI DesktopHost() {
+    HWND view=nullptr;
+    EnumWindows(locateView,reinterpret_cast<LPARAM>(&view));
+    return view;
+}
+
+extern "C" __declspec(dllexport) HICON WINAPI FileIcon(const wchar_t* path,int pixels) {
+    SHFILEINFOW info{};
+    if (!SHGetFileInfoW(path,0,&info,sizeof(info),SHGFI_SYSICONINDEX|SHGFI_ICON|SHGFI_ADDOVERLAYS|SHGFI_OVERLAYINDEX)) return nullptr;
+    ComPtr<IImageList> images;
+    HICON result=nullptr;
+    int size=pixels<=32 ? SHIL_LARGE : SHIL_EXTRALARGE;
+    if (SUCCEEDED(SHGetImageList(size,IID_PPV_ARGS(&images)))) {
+        unsigned index=static_cast<unsigned>(info.iIcon);
+        images->GetIcon(index&0x00ffffff,ILD_TRANSPARENT|INDEXTOOVERLAYMASK(index>>24),&result);
+    }
+    if (!result) return info.hIcon;
+    DestroyIcon(info.hIcon);
+    return result;
+}
 
 struct DesktopItem {
     PITEMID_CHILD id = nullptr;
