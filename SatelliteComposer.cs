@@ -343,7 +343,7 @@ sealed partial class Shelf
     {
         const int LaunchFoldMs=125,TravelMs=510,ExpandMs=225;
         const int DeployFoldMs=100,DeployMs=220,DeployOpenMs=168,CollapseMs=190,ReturnMs=690;
-        const float MeteorReach=325;
+        const float MeteorReach=390, MeteorHistory=.65f;
         readonly SatelliteMotion mode;
         readonly RectangleF start,end;
         readonly Point origin;
@@ -476,20 +476,22 @@ sealed partial class Shelf
             const int segments=16;
             var points=new PointF[segments+1];
             points[0]=core;
-            float oldest=Math.Max(0,progress-.53f),recent=progress;
+            float oldest=Math.Max(0,progress-MeteorHistory),recent=progress;
             // Keep the tail on the actual curve, including on long flights across the desktop.
             float limit=MeteorReach*zoom;
-            for(int i=0;i<9;i++) {
-                float sample=(oldest+recent)/2;
-                var p=Travel(from,to,sample);
-                float x=p.X-anchor.X,y=p.Y-anchor.Y;
-                if(x*x+y*y>limit*limit) oldest=sample;
-                else recent=sample;
+            var earliest=Travel(from,to,oldest);
+            float sx=earliest.X-anchor.X,sy=earliest.Y-anchor.Y;
+            float tailStart=oldest;
+            if(sx*sx+sy*sy>limit*limit) {
+                for(int i=0;i<9;i++) {
+                    float sample=(oldest+recent)/2;
+                    var p=Travel(from,to,sample);
+                    float x=p.X-anchor.X,y=p.Y-anchor.Y;
+                    if(x*x+y*y>limit*limit) oldest=sample;
+                    else recent=sample;
+                }
+                tailStart=recent;
             }
-            float tailStart=recent;
-            var first=Travel(from,to,Math.Max(0,progress-.53f));
-            float sx=first.X-anchor.X,sy=first.Y-anchor.Y;
-            if(sx*sx+sy*sy<=limit*limit) tailStart=Math.Max(0,progress-.53f);
             for(int i=1;i<=segments;i++) {
                 var earlier=Travel(from,to,Mix(progress,tailStart,i/(float)segments));
                 float x=(earlier.X-anchor.X)/zoom,y=(earlier.Y-anchor.Y)/zoom;
@@ -499,30 +501,32 @@ sealed partial class Shelf
             float dx=core.X-tail.X,dy=core.Y-tail.Y;
             float reach=(float)Math.Sqrt(dx*dx+dy*dy);
             if(reach<1) return;
-            float strength=Smooth(Fraction(progress/.075f))*(1-Smooth(Fraction((progress-.91f)/.09f)));
+            float strength=Smooth(Fraction(progress/.055f))*(1-Smooth(Fraction((progress-.92f)/.08f)));
             float nx=-dy/reach,ny=dx/reach;
             var flame=SatelliteLook.OrbitColor(tone);
-            PaintStreak(g,points,nx,ny,19,Alpha(flame,.14f*strength));
-            PaintStreak(g,points,nx,ny,13,Alpha(flame,.24f*strength));
-            PaintStreak(g,points,nx,ny,7.4f,Alpha(flame,.93f*strength));
-            PaintStreak(g,points,nx,ny,3,Alpha(Color.FromArgb(233,252,255),strength));
+            var hot=Color.FromArgb((flame.R+3*255)/4,(flame.G+3*255)/4,(flame.B+3*255)/4);
+            PaintStreak(g,points,nx,ny,32,Alpha(flame,.075f*strength));
+            PaintStreak(g,points,nx,ny,23,Alpha(flame,.14f*strength));
+            PaintStreak(g,points,nx,ny,15,Alpha(flame,.30f*strength));
+            PaintStreak(g,points,nx,ny,9,Alpha(flame,.98f*strength));
+            PaintStreak(g,points,nx,ny,3.9f,Alpha(hot,strength));
             PaintSparks(g,points,nx,ny,flame,strength);
             using(var orb=new GraphicsPath()) {
-                orb.AddEllipse(core.X-25,core.Y-25,50,50);
+                orb.AddEllipse(core.X-42,core.Y-42,84,84);
                 using(var flare=new PathGradientBrush(orb) {
-                    CenterColor=Alpha(flame,.73f*strength),SurroundColors=new[]{Alpha(flame,0)}
+                    CenterColor=Alpha(flame,.85f*strength),SurroundColors=new[]{Alpha(flame,0)}
                 }) g.FillPath(flare,orb);
             }
         }
         static void PaintSparks(Graphics g,PointF[] spine,float nx,float ny,Color color,float strength) {
-            for(int i=2;i<spine.Length-2;i++) {
+            for(int i=2;i<spine.Length-2;i+=2) {
                 float progress=i/(float)(spine.Length-1);
                 float opacity=(1-progress)*strength;
-                float separation=(i%2==0?-1:1)*(7+i%4*3)*progress;
+                float separation=(i%4==0?-1:1)*Mix(13,28,progress);
                 var p=spine[i]; var q=spine[i+1];
-                using(var ink=new Pen(Alpha(color,.62f*opacity),1.1f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
+                using(var ink=new Pen(Alpha(color,.85f*opacity),Mix(2,1,progress)) { StartCap=LineCap.Round,EndCap=LineCap.Round })
                     g.DrawLine(ink,p.X+nx*separation,p.Y+ny*separation,
-                        Mix(p.X,q.X,.58f)+nx*separation,Mix(p.Y,q.Y,.58f)+ny*separation);
+                        Mix(p.X,q.X,.68f)+nx*separation,Mix(p.Y,q.Y,.68f)+ny*separation);
             }
         }
         static void PaintStreak(Graphics g,PointF[] spine,float nx,float ny,float width,Color ink) {
@@ -534,10 +538,15 @@ sealed partial class Shelf
                 ribbon[i]=new PointF(p.X+nx*half,p.Y+ny*half);
                 ribbon[ribbon.Length-1-i]=new PointF(p.X-nx*half,p.Y-ny*half);
             }
-            using(var fade=new LinearGradientBrush(spine[0],spine[last],ink,Alpha(ink,0))) {
+            float dx=spine[last].X-spine[0].X,dy=spine[last].Y-spine[0].Y;
+            float length=(float)Math.Sqrt(dx*dx+dy*dy);
+            using(var fade=new LinearGradientBrush(new RectangleF(0,-1,length,2),ink,Alpha(ink,0),LinearGradientMode.Horizontal)) {
+                fade.RotateTransform((float)(Math.Atan2(dy,dx)*180/Math.PI));
+                fade.TranslateTransform(spine[0].X,spine[0].Y,MatrixOrder.Append);
+                fade.WrapMode=WrapMode.TileFlipX;
                 fade.InterpolationColors=new ColorBlend {
-                    Positions=new[]{0f,.24f,.70f,1f},
-                    Colors=new[]{ink,Alpha(ink,ink.A/255f*.92f),Alpha(ink,ink.A/255f*.43f),Alpha(ink,0)}
+                    Positions=new[]{0f,.25f,.55f,.83f,1f},
+                    Colors=new[]{ink,Alpha(ink,ink.A/255f*.96f),Alpha(ink,ink.A/255f*.73f),Alpha(ink,ink.A/255f*.26f),Alpha(ink,0)}
                 };
                 g.FillPolygon(fade,ribbon);
             }

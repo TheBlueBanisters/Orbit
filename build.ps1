@@ -21,4 +21,13 @@ $link.WorkingDirectory = Split-Path $target
 $link.IconLocation = "$target,0"
 $link.Description = 'Orbit 桌面暂存区'
 $link.Save()
+$desktopVerb = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\DesktopBackground\Shell\Orbit.Arrange')
+try {
+    $desktopVerb.SetValue('', '使用 Orbit 整理桌面图标')
+    $desktopVerb.SetValue('Icon', "$target,0")
+    $verbCommand = $desktopVerb.CreateSubKey('command')
+    try { $verbCommand.SetValue('', '"' + $target + '" --arrange-desktop') }
+    finally { $verbCommand.Dispose() }
+}
+finally { $desktopVerb.Dispose() }
 if ($running.Count) { Start-Process -FilePath $target }

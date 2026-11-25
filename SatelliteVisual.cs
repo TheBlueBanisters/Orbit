@@ -15,7 +15,7 @@ sealed partial class Shelf
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
         public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=2.7f;
-        public const double OrbitSeconds=9.5;
+        public const double OrbitSeconds=6.4;
         public static readonly Color Shell=Color.FromArgb(34,40,47);
         public static readonly Color Edge=Color.FromArgb(58,67,75);
         public static readonly Color Ink=Color.FromArgb(237,241,245);
@@ -148,7 +148,7 @@ sealed partial class Shelf
             float opacity=Smooth(openness),widthScale=Mix(.52f,1,openness);
             float haloWidth=9.6f*widthScale;
             var ink=OrbitColor(tone);
-            var shine=Color.FromArgb((ink.R*7+255)/8,(ink.G*7+255)/8,(ink.B*7+255)/8);
+            var shine=Color.FromArgb((ink.R*4+255)/5,(ink.G*4+255)/5,(ink.B*4+255)/5);
 
             // The projection onto the light direction in ellipse space is cos(angle - phase).
             // One gradient covers the whole orbit, including both tips and all of the stroke widths.
@@ -164,14 +164,14 @@ sealed partial class Shelf
                 float offset=i/(OrbitLightStops-1f);
                 float light=Smooth(Fraction(.5f+(offset-.5f)*extent));
                 blend.Positions[i]=offset;
-                blend.Factors[i]=light*light;
+                blend.Factors[i]=light*light*Mix(.55f,1,light);
             }
 
-            using(var haze=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.012f*opacity),Alpha(ink,.023f*opacity),haloWidth))
-            using(var outer=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.025f*opacity),Alpha(ink,.047f*opacity),7.8f*widthScale))
-            using(var inner=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.048f*opacity),Alpha(ink,.091f*opacity),6*widthScale))
-            using(var glow=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.076f*opacity),Alpha(ink,.116f*opacity),4.3f*widthScale))
-            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.66f*opacity),Alpha(shine,.84f*opacity),OrbitWidth*widthScale)) {
+            using(var haze=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.008f*opacity),Alpha(ink,.029f*opacity),haloWidth))
+            using(var outer=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.014f*opacity),Alpha(ink,.061f*opacity),7.8f*widthScale))
+            using(var inner=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.028f*opacity),Alpha(ink,.115f*opacity),6*widthScale))
+            using(var glow=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.046f*opacity),Alpha(ink,.174f*opacity),4.3f*widthScale))
+            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.39f*opacity),Alpha(shine,.97f*opacity),OrbitWidth*widthScale)) {
                 var strokes=new[] { haze,outer,inner,glow,band };
                 PaintOrbitHalf(g,ring,180,strokes);
                 PaintTarget(g,tone,seconds);

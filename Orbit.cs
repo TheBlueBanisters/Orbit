@@ -26,13 +26,14 @@ sealed partial class Shelf : Form
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=2000 };
     readonly ToolStripMenuItem remove=new ToolStripMenuItem("移出暂存区");
 
-    readonly EventWaitHandle reveal;
+    readonly EventWaitHandle reveal, organize;
+    RegisteredWaitHandle organizeWait;
     float scale=1;
     int scroll;
     Entry selected,hover,held,exporting;
     bool returned;
     Point grab,down,original;
-    bool dragging,obstructed,autoArrangeConflict;
+    bool dragging,obstructed,autoArrangeConflict,organizing;
     string loadError;
     [StructLayout(LayoutKind.Sequential)]
     struct Edges {
@@ -40,6 +41,7 @@ sealed partial class Shelf : Form
         public Edges(Rectangle r) { Left=r.Left;Top=r.Top;Right=r.Right;Bottom=r.Bottom; }
     }
     [DllImport("OrbitLayout.dll")] static extern int CheckCorner(Edges panel,Edges work,int mode,out int blocked);
+    [DllImport("OrbitLayout.dll")] static extern int OrganizeDesktop(Edges panel,Edges work);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("OrbitLayout.dll",CharSet=CharSet.Unicode)] static extern int DragEntry(IntPtr hwnd,string path,out DragDropEffects effect);
     [DllImport("OrbitLayout.dll")] static extern IntPtr DesktopHost();
@@ -58,24 +60,28 @@ sealed partial class Shelf : Form
         }
     }
     [STAThread]
-    static void Main() {
+    static void Main(string[] args) {
+        bool organizeDesktop=args.Length==1 && args[0]=="--arrange-desktop";
         bool first;
         using(var mutex=new Mutex(true,@"Local\Orbit.Desktop.Shelf",out first))
-        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Orbit.Desktop.Reveal")) {
-            if(!first) { signal.Set(); return; }
+        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Orbit.Desktop.Reveal"))
+        using(var arrange=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Orbit.Desktop.Arrange")) {
+            if(organizeDesktop) arrange.Set();
+            if(!first) { if(!organizeDesktop) signal.Set(); return; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using(var shelf=new Shelf(signal)) Application.Run(shelf);
+            using(var shelf=new Shelf(signal,arrange)) Application.Run(shelf);
         }
     }
-    public Shelf(EventWaitHandle signal) {
-        reveal=signal; Text="Orbit"; FormBorderStyle=FormBorderStyle.None;
+    public Shelf(EventWaitHandle signal,EventWaitHandle arrange) {
+        reveal=signal; organize=arrange; Text="Orbit"; FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual; ShowInTaskbar=false; DoubleBuffered=true;
         AllowDrop=true; AutoScaleMode=AutoScaleMode.None; BackColor=Color.FromArgb(19,26,34);
         Region=new Region(Rectangle.Empty);
         LoadItems(); DockCorner(); InitializeAppearance();
         tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit 桌面暂存区"; tray.Visible=true;
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
+        menu.Items.Add("整理桌面图标",null,delegate { OrganizeIcons(); });
         menu.Items.Add(remove);
         var manual=menu.Items.Add("关闭桌面自动排列并腾出右上角",null,delegate { CheckLayout(2); });
         remove.Click+=delegate { RemoveEntry(selected); };
@@ -86,8 +92,15 @@ sealed partial class Shelf : Form
         tray.ContextMenuStrip=menu;
         tray.MouseDown+=delegate { selected=null; };
         tray.MouseClick+=delegate(object s,MouseEventArgs e){ if(e.Button==MouseButtons.Left) Reveal(); };
-        Shown+=delegate { CheckLayout(); if(loadError!=null) Notify(loadError); timer.Start(); };
+        Shown+=delegate {
+            CheckLayout(); if(loadError!=null) Notify(loadError); timer.Start();
+            organizeWait=ThreadPool.RegisterWaitForSingleObject(organize,delegate {
+                try { BeginInvoke(new Action(OrganizeIcons)); }
+                catch(InvalidOperationException) { }
+            },null,Timeout.Infinite,false);
+        };
         timer.Tick+=delegate {
+            if(organizing) return;
             if(reveal.WaitOne(0)) Reveal(); else if(Visible && !Capture && !menu.Visible) CheckLayout();
         };
     }
@@ -141,6 +154,21 @@ sealed partial class Shelf : Form
         obstructed=!ok; UpdateMask(ok);
     }
     void Reveal() { Show(); CheckLayout(); }
+    void OrganizeIcons() {
+        if(organizing) return;
+        organizing=true;
+        try {
+            DockCorner();
+            var host=DesktopHost();
+            if(host==IntPtr.Zero || GetParent(Handle)!=host) { Notify("等待 Windows 桌面就绪后再整理。"); return; }
+            int result=OrganizeDesktop(new Edges(RectangleToScreen(ClientRectangle)),new Edges(Screen.PrimaryScreen.WorkingArea));
+            if(result==1) Notify("请在桌面右键菜单的「查看」中关闭自动排列，再使用 Orbit 整理。");
+            else if(result==unchecked((int)0x8007007a)) Notify("剩余桌面网格不足，整理已取消。");
+            else if(result==unchecked((int)0x80070015)) Notify("请先在桌面右键菜单中显示桌面图标。");
+            else if(result<0) Notify("桌面图标暂时无法整理，请稍后重试。");
+            else if(Visible) CheckLayout();
+        } finally { organizing=false; }
+    }
     void RemoveEntry(Entry entry) {
         int index=items.IndexOf(entry); if(index<0) return;
         items.RemoveAt(index);
@@ -149,7 +177,10 @@ sealed partial class Shelf : Form
         selected=hover=null; SetScroll(scroll);
     }
     protected override void Dispose(bool disposing) {
-        if(disposing) { timer.Dispose(); DisposeAppearance(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose(); }
+        if(disposing) {
+            if(organizeWait!=null) organizeWait.Unregister(null);
+            timer.Dispose(); DisposeAppearance(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose();
+        }
         base.Dispose(disposing);
     }
     Point Logical(Point p) { return new Point((int)(p.X/scale),(int)(p.Y/scale)); }

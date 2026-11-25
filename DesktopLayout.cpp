@@ -174,7 +174,7 @@ static RECT footprint(POINT p, POINT step) {
     return {p.x-step.x/3, p.y-4, p.x+step.x*2/3, p.y+step.y-4};
 }
 
-static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
+static HRESULT openDesktopView(ComPtr<IFolderView>& view, HWND& list) {
     ComPtr<IShellWindows> windows;
     HRESULT hr = CoCreateInstance(CLSID_ShellWindows,nullptr,CLSCTX_LOCAL_SERVER,IID_PPV_ARGS(&windows));
     if (FAILED(hr)) return hr;
@@ -187,30 +187,47 @@ static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
     ComPtr<IServiceProvider> services;
     ComPtr<IShellBrowser> browser;
     ComPtr<IShellView> shell;
-    ComPtr<IFolderView> view;
     if (FAILED(hr=dispatch.As(&services)) ||
         FAILED(hr=services->QueryService(SID_STopLevelBrowser,IID_PPV_ARGS(&browser))) ||
         FAILED(hr=browser->QueryActiveShellView(&shell)) || FAILED(hr=shell.As(&view))) return hr;
     HWND parent;
     if (FAILED(hr=shell->GetWindow(&parent))) return hr;
-    HWND list=FindWindowExW(parent,nullptr,L"SysListView32",nullptr);
-    if (!list) return E_FAIL;
-    if (!IsWindowVisible(list)) { *collisions=0; return S_OK; }
-    POINT origin{};
-    if (!ClientToScreen(list,&origin)) return E_FAIL;
-    OffsetRect(&panel,-origin.x,-origin.y); OffsetRect(&work,-origin.x,-origin.y);
-    POINT step{};
+    list=FindWindowExW(parent,nullptr,L"SysListView32",nullptr);
+    return list ? S_OK : E_FAIL;
+}
+
+static HRESULT readDesktopGrid(IFolderView* view, POINT& step, std::vector<DesktopItem>& items) {
     int count=0;
+    HRESULT hr;
     if (FAILED(hr=view->GetSpacing(&step)) || FAILED(hr=view->ItemCount(SVGIO_ALLVIEW,&count))) return hr;
     if (step.x<=0 || step.y<=0 || count<0) return E_FAIL;
-    std::vector<DesktopItem> items(count);
-    std::vector<POINT> occupied;
-    std::vector<int> blocked;
+    items=std::vector<DesktopItem>(count);
     for (int i=0;i<count;++i) {
         auto& item=items[i];
         if (FAILED(hr=view->Item(i,&item.id)) || FAILED(hr=view->GetItemPosition(item.id,&item.point))) return hr;
-        occupied.push_back(item.point);
-        if (intersects(footprint(item.point,step),panel)) blocked.push_back(i);
+    }
+    return S_OK;
+}
+
+static LONG gridPhase(LONG offset, LONG spacing) { return (offset%spacing+spacing)%spacing; }
+
+static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
+    ComPtr<IFolderView> view;
+    HWND list;
+    HRESULT hr=openDesktopView(view,list);
+    if (FAILED(hr)) return hr;
+    if (!IsWindowVisible(list)) { *collisions=0; return S_OK; }
+    POINT origin{},step{};
+    if (!ClientToScreen(list,&origin)) return E_FAIL;
+    RECT reserved=panel;
+    OffsetRect(&reserved,-origin.x,-origin.y);
+    std::vector<DesktopItem> items;
+    if (FAILED(hr=readDesktopGrid(view.Get(),step,items))) return hr;
+    std::vector<POINT> occupied;
+    std::vector<int> blocked;
+    for (int i=0;i<static_cast<int>(items.size());++i) {
+        occupied.push_back(items[i].point);
+        if (intersects(footprint(items[i].point,step),reserved)) blocked.push_back(i);
     }
     *collisions=static_cast<int>(blocked.size());
     if (!mode || blocked.empty()) return S_OK;
@@ -221,18 +238,18 @@ static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
         if (FAILED(hr=view.As(&settings)) || FAILED(hr=settings->SetCurrentFolderFlags(FWF_AUTOARRANGE,0))) return hr;
         return clearCorner(panel,work,1,collisions);
     }
+    OffsetRect(&work,-origin.x,-origin.y);
     std::vector<PCUITEMID_CHILD> ids;
     std::vector<POINT> targets;
     for (int i : blocked) {
         POINT best{};
         long long distance=(std::numeric_limits<long long>::max)();
         // Follow the existing desktop grid phase; prefer the nearest free cell.
-        auto phase=[](LONG x,LONG spacing) { return (x%spacing+spacing)%spacing; };
-        POINT start={work.left+phase(items[i].point.x-work.left,step.x),
-                     work.top+phase(items[i].point.y-work.top,step.y)};
+        POINT start={work.left+gridPhase(items[i].point.x-work.left,step.x),
+                     work.top+gridPhase(items[i].point.y-work.top,step.y)};
         for (LONG x=start.x;x<work.right;x+=step.x) for (LONG y=start.y;y<work.bottom;y+=step.y) {
             POINT p{x,y}; auto box=footprint(p,step);
-            if (box.left<work.left || box.right>work.right || box.bottom>work.bottom || intersects(box,panel)) continue;
+            if (box.left<work.left || box.right>work.right || box.bottom>work.bottom || intersects(box,reserved)) continue;
             bool taken=std::any_of(occupied.begin(),occupied.end(),[&](POINT q){return intersects(box,footprint(q,step));});
             if (taken) continue;
             long long dx=x-items[i].point.x,dy=y-items[i].point.y;
@@ -248,12 +265,78 @@ static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
     for (auto& item : items) {
         POINT actual;
         if (FAILED(hr=view->GetItemPosition(item.id,&actual))) return hr;
-        if (intersects(footprint(actual,step),panel)) ++*collisions;
+        if (intersects(footprint(actual,step),reserved)) ++*collisions;
     }
     return S_OK;
 }
 
 extern "C" __declspec(dllexport) int WINAPI CheckCorner(RECT panel, RECT work, int mode, int* collisions) {
     try { return clearCorner(panel,work,mode,collisions); }
+    catch (...) { return E_FAIL; }
+}
+
+static HRESULT organizeDesktop(RECT panel, RECT work) {
+    ComPtr<IFolderView> view;
+    HWND list;
+    HRESULT hr=openDesktopView(view,list);
+    if (FAILED(hr)) return hr;
+    if (!IsWindowVisible(list)) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+    if ((hr=view->GetAutoArrange())!=S_FALSE) return FAILED(hr) ? hr : S_FALSE;
+
+    POINT origin{},step{};
+    if (!ClientToScreen(list,&origin)) return E_FAIL;
+    OffsetRect(&panel,-origin.x,-origin.y);
+    OffsetRect(&work,-origin.x,-origin.y);
+    const RECT reserved{panel.left-4,work.top,work.right,panel.bottom+4};
+    std::vector<DesktopItem> items;
+    if (FAILED(hr=readDesktopGrid(view.Get(),step,items))) return hr;
+
+    std::vector<PCUITEMID_CHILD> ids;
+    std::vector<POINT> previous,targets;
+    std::vector<RECT> fixed;
+    for (const auto& item : items) {
+        if (PtInRect(&work,item.point)) {
+            ids.push_back(item.id);
+            previous.push_back(item.point);
+        } else {
+            fixed.push_back(footprint(item.point,step));
+        }
+    }
+    if (ids.empty()) return S_OK;
+
+    // Keep Explorer's view order and grid origin. Choose every destination before moving any item.
+    POINT start{work.left+gridPhase(previous.front().x-work.left,step.x),
+                work.top+gridPhase(previous.front().y-work.top,step.y)};
+    for (LONG x=start.x;x<work.right && targets.size()<ids.size();x+=step.x) {
+        for (LONG y=start.y;y<work.bottom && targets.size()<ids.size();y+=step.y) {
+            POINT target{x,y};
+            RECT cell=footprint(target,step);
+            if (cell.right>work.right || cell.bottom>work.bottom || intersects(cell,reserved)) continue;
+            if (std::any_of(fixed.begin(),fixed.end(),[&](const RECT& box){return intersects(cell,box);})) continue;
+            targets.push_back(target);
+        }
+    }
+    if (targets.size()!=ids.size()) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    if (std::equal(targets.begin(),targets.end(),previous.begin(),[](POINT a,POINT b){return a.x==b.x && a.y==b.y;}))
+        return S_OK;
+
+    ComPtr<IFolderView2> settings;
+    if (FAILED(hr=view.As(&settings)) || FAILED(hr=settings->SetRedraw(FALSE))) return hr;
+    UINT count=static_cast<UINT>(ids.size());
+    hr=view->SelectAndPositionItems(count,ids.data(),targets.data(),SVSI_POSITIONITEM);
+    if (SUCCEEDED(hr)) {
+        for (UINT i=0;i<count;++i) {
+            POINT actual;
+            if (FAILED(hr=view->GetItemPosition(ids[i],&actual))) break;
+            if (actual.x!=targets[i].x || actual.y!=targets[i].y) { hr=E_FAIL; break; }
+        }
+    }
+    if (FAILED(hr)) view->SelectAndPositionItems(count,ids.data(),previous.data(),SVSI_POSITIONITEM);
+    HRESULT resumed=settings->SetRedraw(TRUE);
+    return FAILED(hr) ? hr : resumed;
+}
+
+extern "C" __declspec(dllexport) int WINAPI OrganizeDesktop(RECT panel, RECT work) {
+    try { return organizeDesktop(panel,work); }
     catch (...) { return E_FAIL; }
 }
