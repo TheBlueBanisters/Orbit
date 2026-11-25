@@ -6,21 +6,24 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using Microsoft.Win32;
+
 
 sealed partial class Shelf
 {
     readonly Image wordmark=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Wordmark"));
-    static readonly Color Graphite=Color.FromArgb(34,37,42);
-    static readonly Color Ink=Color.FromArgb(239,241,245);
-    static readonly Color Muted=Color.FromArgb(166,172,183);
-    static readonly Color Ice=Color.FromArgb(158,204,239);
+    bool IsDay { get { return theme=="day"; } }
+    Color PanelColor { get { return IsDay?Color.FromArgb(245,248,250):Color.FromArgb(34,37,42); } }
+    Color Ink { get { return IsDay?Color.FromArgb(30,40,49):Color.FromArgb(239,241,245); } }
+    Color Muted { get { return IsDay?Color.FromArgb(67,81,93):Color.FromArgb(166,172,183); } }
+    Color Ice { get { return IsDay?Color.FromArgb(33,103,126):Color.FromArgb(158,204,239); } }
+    Color LineColor { get { return IsDay?Color.Black:Color.White; } }
+
     const int Layered=0x80000;
-    readonly ToolStripMenuItem materialMenu=new ToolStripMenuItem("窗口材质");
+    readonly ToolStripMenuItem themeMenu=new ToolStripMenuItem("颜色模式");
     readonly System.Windows.Forms.Timer motion=new System.Windows.Forms.Timer { Interval=16 };
     readonly Stopwatch elapsed=new Stopwatch();
-    string material="system";
-    bool systemGlass,composition,queued,menuHover,ready;
+    string theme="night";
+    bool composition,queued,menuHover,ready;
     bool? maskVisible;
     Size maskSize;
     Entry fading;
@@ -30,16 +33,14 @@ sealed partial class Shelf
 
     void InitializeAppearance() {
         menu.ShowImageMargin=true;
-        menu.Renderer=new ToolStripProfessionalRenderer(new MenuColors());
-        menu.BackColor=Graphite; menu.ForeColor=Ink;
+        menu.Renderer=new ToolStripProfessionalRenderer(new MenuColors(this));
+        ApplyMenuColors(menu.Items);
         menu.Font=new Font("Microsoft YaHei UI",9);
         menu.Padding=new Padding(4);
-        AddMaterial("跟随系统","system");
-        AddMaterial("半透明","glass");
-        AddMaterial("纯色","solid");
-        InitializeDrawer();
-        ReadPreferences();
-        SystemEvents.UserPreferenceChanged+=PreferenceChanged;
+        AddTheme("日间","day");
+        AddTheme("夜间","night");
+        menu.Opening+=delegate { ApplyMenuColors(menu.Items); };
+
         SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|Layered);
         composition=(GetWindowLong(Handle,-20)&Layered)!=0;
         motion.Tick+=delegate {
@@ -52,30 +53,31 @@ sealed partial class Shelf
         };
         ready=true;
     }
-    void AddMaterial(string label,string value) {
-        var option=new ToolStripMenuItem(label) { ForeColor=Ink,BackColor=Graphite };
-        option.Click+=delegate {
-            ChooseMaterial(value);
-        };
-        materialMenu.DropDownOpening+=delegate { option.Checked=material==value; };
-        materialMenu.DropDownItems.Add(option);
+    void AddTheme(string label,string value) {
+        var option=new ToolStripMenuItem(label);
+        option.Click+=delegate { ChooseTheme(value); };
+        themeMenu.DropDownOpening+=delegate { option.Checked=theme==value; };
+        themeMenu.DropDownItems.Add(option);
+    }
+    void ApplyMenuColors(ToolStripItemCollection entries) {
+        foreach(ToolStripItem entry in entries) {
+            entry.BackColor=PanelColor; entry.ForeColor=Ink;
+            var item=entry as ToolStripMenuItem;
+            if(item!=null && item.HasDropDownItems) ApplyMenuColors(item.DropDownItems);
+        }
     }
     sealed class MenuColors : ProfessionalColorTable {
-        public override Color ToolStripDropDownBackground { get { return Graphite; } }
-        public override Color MenuBorder { get { return Color.FromArgb(77,80,88); } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(61,67,75); } }
+        readonly Shelf shelf;
+        public MenuColors(Shelf shelf) { this.shelf=shelf; }
+        public override Color ToolStripDropDownBackground { get { return shelf.PanelColor; } }
+        public override Color MenuBorder { get { return Color.FromArgb(96,shelf.Muted); } }
+        public override Color MenuItemSelected { get { return shelf.IsDay?Color.FromArgb(222,232,237):Color.FromArgb(61,67,75); } }
         public override Color MenuItemBorder { get { return Color.Transparent; } }
-        public override Color ImageMarginGradientBegin { get { return Graphite; } }
-        public override Color ImageMarginGradientMiddle { get { return Graphite; } }
-        public override Color ImageMarginGradientEnd { get { return Graphite; } }
+        public override Color ImageMarginGradientBegin { get { return shelf.PanelColor; } }
+        public override Color ImageMarginGradientMiddle { get { return shelf.PanelColor; } }
+        public override Color ImageMarginGradientEnd { get { return shelf.PanelColor; } }
     }
-    void ReadPreferences() {
-        systemGlass=!SystemInformation.HighContrast && Convert.ToInt32(Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","EnableTransparency",1))!=0;
-    }
-    void PreferenceChanged(object sender,UserPreferenceChangedEventArgs args) {
-        if(IsHandleCreated && !IsDisposed) BeginInvoke(new Action(delegate { ReadPreferences(); Invalidate(); }));
-    }
+
     void StartTransition() {
         if(!ready) return;
         fading=hover; oldMenuAlpha=menuAlpha;
@@ -83,7 +85,7 @@ sealed partial class Shelf
         elapsed.Restart(); motion.Start();
     }
     void DisposeAppearance() {
-        ready=false; SystemEvents.UserPreferenceChanged-=PreferenceChanged;
+        ready=false;
         drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); if(surface!=null) surface.Dispose();
     }
     static GraphicsPath Rounded(RectangleF rect,float radius) {
@@ -153,8 +155,8 @@ sealed partial class Shelf
             using(var brush=new SolidBrush(Color.FromArgb(9,0,0,0))) g.FillPath(brush,outline);
         }
         using(var outline=Rounded(face,8))
-        using(var fill=new SolidBrush(Color.FromArgb(composed && !SystemInformation.HighContrast && (material=="glass" || material=="system" && systemGlass)?219:255,Graphite)))
-        using(var border=new Pen(Color.FromArgb(dragging?170:42,dragging?Ice:Color.White),1/scale)) {
+        using(var fill=new SolidBrush(Color.FromArgb(composed?(IsDay?230:224):255,PanelColor)))
+        using(var border=new Pen(Color.FromArgb(dragging?170:42,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
             DrawContents(g);
@@ -177,12 +179,24 @@ sealed partial class Shelf
         const float mid=Header/2f;
         g.DrawImage(brandMark,new RectangleF(17,mid-14,28,28));
         const float wordHeight=16;
-        g.DrawImage(wordmark,new RectangleF(49,mid-wordHeight/2,wordHeight*wordmark.Width/wordmark.Height,wordHeight));
+        var wordBounds=new RectangleF(49,mid-wordHeight/2,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
+        using(var tint=new ImageAttributes()) {
+            if(IsDay) {
+                // Keep the transparent letter contours and replace their ink color.
+                var matrix=new ColorMatrix(new[] {
+                    new float[5],new float[5],new float[5],new[]{0f,0f,0f,1f,0f},
+                    new[]{Ink.R/255f,Ink.G/255f,Ink.B/255f,0f,1f}
+                });
+                tint.SetColorMatrix(matrix);
+            }
+            g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
+                new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
+        }
         HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-57,true);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
-        using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),Color.White))) g.FillPath(fill,p);
+        using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);
-        using(var separator=new Pen(Color.FromArgb(23,Color.White),1/scale)) g.DrawLine(separator,21,Header,W-19,Header);
+        using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale)) g.DrawLine(separator,21,Header,W-19,Header);
         if(items.Count==0 && !drawerOpen) {
             using(var pen=new Pen(dragging?Ice:Muted,1.4f)) {
                 pen.LineJoin=LineJoin.Round; pen.StartCap=pen.EndCap=LineCap.Round;

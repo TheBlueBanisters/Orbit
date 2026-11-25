@@ -79,7 +79,7 @@ sealed partial class Shelf : Form
         menu.Items.Add(remove);
         var manual=menu.Items.Add("关闭桌面自动排列并腾出右上角",null,delegate { CheckLayout(2); });
         remove.Click+=delegate { RemoveEntry(selected); };
-        menu.Items.Add(materialMenu);
+        menu.Items.Add(themeMenu);
         menu.Items.Add("隐藏到托盘",null,delegate { Hide(); });
         menu.Items.Add("退出 Orbit",null,delegate { Close(); });
         menu.Opening+=delegate { remove.Visible=selected!=null; manual.Visible=autoArrangeConflict; };
@@ -94,7 +94,7 @@ sealed partial class Shelf : Form
     void LoadItems() {
         if(!File.Exists(file)) return;
         try {
-            var root=XElement.Load(file); material=(string)root.Attribute("material")??"system";
+            var root=XElement.Load(file); theme=(string)root.Attribute("theme")=="day"?"day":"night";
             foreach(var node in root.Elements("entry")) {
                 if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,node.Value))) continue;
                 int index=items.Count;
@@ -105,7 +105,7 @@ sealed partial class Shelf : Form
     bool Save() {
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
-            var root=new XElement("orbit",new XAttribute("material",material),items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
+            var root=new XElement("orbit",new XAttribute("theme",theme),items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
             root.Save(file+".tmp");
             if(File.Exists(file)) File.Replace(file+".tmp",file,file+".bak"); else File.Move(file+".tmp",file);
             return true;
