@@ -10,6 +10,7 @@ sealed partial class Shelf
 {
     sealed class SatelliteComposer : Form
     {
+        readonly Shelf shelf;
         readonly TextBox input;
         readonly Button confirm;
         Font inputFont;
@@ -18,14 +19,16 @@ sealed partial class Shelf
         readonly Timer frames=new Timer { Interval=33 };
         readonly RectangleF face;
         ComposerUnderlay underlay;
+        readonly RecallTaps taps=new RecallTaps();
         bool submitting;
-        bool dragging;
+        bool dragging,dragMoved,targetPressed;
         Point dragOrigin,windowOrigin;
         float inputSize=SatelliteLook.TitleSize;
         public float Zoom { get; private set; }
         public Color Tone { get; private set; }
 
         public SatelliteComposer(Shelf shelf,Rectangle work,float scale,Color tone) {
+            this.shelf=shelf;
             Zoom=SatelliteLook.FitZoom(work,scale);
             Tone=tone;
             Text="创建游离卫星"; AccessibleName=Text;
@@ -41,7 +44,7 @@ sealed partial class Shelf
             float titleTop=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight);
             input.Bounds=new Rectangle(Px(SatelliteLook.TextStart+2),
                 Px(titleTop+SatelliteLook.TitleLineHeight/2)-input.PreferredHeight/2,
-                Px(face.Width-SatelliteLook.TextStart-SatelliteLook.ConfirmWidth-4),input.PreferredHeight);
+                Px(SatelliteLook.ConfirmBox(face).Left-SatelliteLook.TextStart-9),input.PreferredHeight);
             input.HandleCreated+=delegate { SetCue(input.Handle,0x1501,new IntPtr(1),"输入提醒"); };
             input.GotFocus+=delegate { Invalidate(); };
             input.LostFocus+=delegate { Invalidate(); };
@@ -55,10 +58,12 @@ sealed partial class Shelf
                 submitting=true; shelf.PublishSatellite(this,message);
             };
             input.TextChanged+=delegate {
+                taps.Clear();
                 confirm.Enabled=!string.IsNullOrWhiteSpace(input.Text);
                 confirm.Invalidate();
                 FitInput();
             };
+            input.MouseDown+=delegate { taps.Clear(); };
             Controls.AddRange(new Control[]{input,confirm});
             AcceptButton=confirm;
             frames.Tick+=delegate {
@@ -114,9 +119,22 @@ sealed partial class Shelf
             return SatelliteLook.IsOnCore(bounds,new PointF(p.X/Zoom,p.Y/Zoom),
                 SatelliteLook.CoreRadius*SatelliteLook.OrbitReach+3);
         }
-        void StartDrag() {
+        bool IsTarget(RectangleF bounds,Point p) {
+            return SatelliteLook.IsOnCore(bounds,new PointF(p.X/Zoom,p.Y/Zoom),SatelliteLook.TargetRadius+2);
+        }
+        void StartDrag(bool onTarget) {
+            dragMoved=false; targetPressed=onTarget;
+            if(!onTarget) taps.Clear();
             dragging=true; dragOrigin=Cursor.Position; windowOrigin=Location;
             frames.Start();
+        }
+        void EndDrag(bool onTarget) {
+            if(!dragging) return;
+            MoveStar();
+            bool recall=!dragMoved && targetPressed && onTarget && taps.Register();
+            if(dragMoved || !onTarget) taps.Clear();
+            StopDrag();
+            if(recall) { submitting=true; shelf.RecallComposer(this,input.Text.Trim(),inputSize); }
         }
         void StopDrag() {
             if(!dragging) return;
@@ -127,6 +145,10 @@ sealed partial class Shelf
         void MoveStar() {
             if(!dragging || submitting) return;
             var delta=(Size)Cursor.Position-(Size)dragOrigin;
+            if(!dragMoved) {
+                if(Math.Abs(delta.Width)+Math.Abs(delta.Height)<SystemInformation.DragSize.Width) return;
+                dragMoved=true; taps.Clear();
+            }
             var p=windowOrigin+delta;
             var work=Screen.FromPoint(new Point(p.X+Width/2,p.Y+Height/2)).WorkingArea;
             var target=new Point(Math.Max(work.Left,Math.Min(work.Right-Width,p.X)),
@@ -138,7 +160,9 @@ sealed partial class Shelf
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if(underlay==null && e.Button==MouseButtons.Left && IsDragPoint(face,e.Location)) {
-                StartDrag(); Capture=true;
+                StartDrag(IsTarget(face,e.Location)); Capture=true;
+            } else if(e.Button==MouseButtons.Left) {
+                taps.Clear();
             }
         }
         protected override void OnMouseMove(MouseEventArgs e) {
@@ -151,7 +175,7 @@ sealed partial class Shelf
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
             if(underlay==null && e.Button==MouseButtons.Left) {
-                MoveStar(); StopDrag(); Capture=false;
+                EndDrag(IsTarget(face,e.Location)); if(!IsDisposed) Capture=false;
             }
         }
         protected override void OnMouseCaptureChanged(EventArgs e) {
@@ -168,7 +192,7 @@ sealed partial class Shelf
             float underline=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight)+SatelliteLook.TitleLineHeight;
             SatelliteLook.PaintStatus(g,new PointF(SatelliteLook.TextStart+1,underline+SatelliteLook.LineGap),Tone,1);
             if(input.Focused) using(var line=new Pen(Alpha(Tone,.48f),1/Zoom))
-                g.DrawLine(line,SatelliteLook.TextStart+2,underline,face.Right-SatelliteLook.ConfirmWidth-4,underline);
+                g.DrawLine(line,SatelliteLook.TextStart+2,underline,SatelliteLook.ConfirmBox(face).Left-8,underline);
         }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
@@ -221,7 +245,7 @@ sealed partial class Shelf
             protected override void OnMouseDown(MouseEventArgs e) {
                 base.OnMouseDown(e);
                 if(e.Button==MouseButtons.Left && owner.IsDragPoint(face,e.Location)) {
-                    owner.StartDrag(); Capture=true;
+                    owner.StartDrag(owner.IsTarget(face,e.Location)); Capture=true;
                 }
             }
             protected override void OnMouseMove(MouseEventArgs e) {
@@ -232,7 +256,8 @@ sealed partial class Shelf
             protected override void OnMouseUp(MouseEventArgs e) {
                 base.OnMouseUp(e);
                 if(e.Button!=MouseButtons.Left || !Capture) return;
-                owner.MoveStar(); owner.StopDrag(); Capture=false;
+                owner.EndDrag(owner.IsTarget(face,e.Location));
+                if(!IsDisposed) Capture=false;
             }
             protected override void OnMouseCaptureChanged(EventArgs e) {
                 base.OnMouseCaptureChanged(e);
@@ -325,6 +350,9 @@ sealed partial class Shelf
         readonly float zoom;
         readonly float padding;
         readonly Color tone;
+        readonly double draftSeconds;
+        readonly string draftText;
+        readonly Font draftFont;
         readonly Timer frames=new Timer { Interval=10 };
         readonly Stopwatch clock=new Stopwatch();
         readonly CapsuleLayer layer;
@@ -333,8 +361,12 @@ sealed partial class Shelf
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
-        public SatelliteFlight(SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item) {
+        public SatelliteFlight(SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
+            double draftSeconds,string draftText,float draftSize) {
             this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; this.tone=tone; reminder=item;
+            this.draftSeconds=draftSeconds;
+            this.draftText=string.IsNullOrWhiteSpace(draftText)?"输入提醒":draftText;
+            if(item==null) draftFont=SatelliteLook.MakeTitleFont(draftSize);
             Text="Orbit 卫星动效";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
@@ -411,11 +443,10 @@ sealed partial class Shelf
             SatelliteLook.Setup(g,zoom);
             SatelliteLook.PaintShell(g,face,shellAlpha);
             if(returning>0 && returning<1) PaintMeteor(g,core,anchor,returning);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?0:reminder.Seconds);
+            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(contentAlpha>0)
-                using(var hintFont=SatelliteLook.MakeTitleFont(SatelliteLook.TitleSize))
-                    SatelliteLook.PaintInfo(g,face,"输入提醒",hintFont,tone,SatelliteLook.TitleLineHeight,contentAlpha);
+                SatelliteLook.PaintInfo(g,face,draftText,draftFont,tone,SatelliteLook.TitleLineHeight,contentAlpha);
             var position=new Point((int)Math.Round(anchor.X-core.X*zoom),(int)Math.Round(anchor.Y-core.Y*zoom));
             if(!layer.Present(Handle,position) || done) Finish();
         }
@@ -479,6 +510,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             if(disposing) {
                 frames.Dispose(); layer.Dispose();
+                if(draftFont!=null) draftFont.Dispose();
                 if(fineTimer) { timeEndPeriod(1); fineTimer=false; }
             }
             base.Dispose(disposing);

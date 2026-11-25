@@ -14,6 +14,18 @@ sealed partial class Shelf
     SatelliteComposer composer;
     bool satelliteHover;
     int paletteCursor=1;
+    sealed class RecallTaps
+    {
+        readonly Queue<long> taps=new Queue<long>();
+        public void Clear() { taps.Clear(); }
+        public bool Register() {
+            long now=Stopwatch.GetTimestamp();
+            while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*750/1000) taps.Dequeue();
+            taps.Enqueue(now);
+            if(taps.Count<3) return false;
+            taps.Clear(); return true;
+        }
+    }
 
     Color NextSatelliteTone() {
         var tones=SatelliteLook.Palette;
@@ -70,9 +82,17 @@ sealed partial class Shelf
         draft.Close();
         Invalidate();
     }
-    void FlySatellite(SatelliteMotion mode,float zoom,RectangleF from,RectangleF to,Point origin,Color tone,Satellite item,Action finish) {
+    void RecallComposer(SatelliteComposer draft,string message,float size) {
+        var from=draft.Bounds;
+        if(composer==draft) composer=null;
+        FlySatellite(SatelliteMotion.Recall,draft.Zoom,from,from,SatelliteOrigin(),draft.Tone,null,
+            delegate {},draft.Seconds,message,size);
+        draft.Close();
+    }
+    void FlySatellite(SatelliteMotion mode,float zoom,RectangleF from,RectangleF to,Point origin,Color tone,Satellite item,Action finish,
+        double draftSeconds=0,string draftText=null,float draftSize=SatelliteLook.TitleSize) {
         if(!SystemInformation.IsMenuAnimationEnabled) { finish(); return; }
-        var flight=new SatelliteFlight(mode,zoom,from,to,origin,tone,item);
+        var flight=new SatelliteFlight(mode,zoom,from,to,origin,tone,item,draftSeconds,draftText,draftSize);
         satelliteFlights.Add(flight);
         flight.Start(delegate { satelliteFlights.Remove(flight); finish(); });
     }
@@ -92,12 +112,11 @@ sealed partial class Shelf
 
     sealed class Satellite : Form
     {
-        const int ClicksToDismiss=4,TapWindowMs=750;
         readonly Shelf shelf;
         readonly string message;
         readonly Timer frames=new Timer { Interval=33 };
         readonly Stopwatch orbit=new Stopwatch();
-        readonly Queue<long> taps=new Queue<long>();
+        readonly RecallTaps taps=new RecallTaps();
         readonly ToolTip anchorHelp=new ToolTip();
         Point down,windowStart;
         bool pressed,targetPressed,moved,anchorHover,recalling;
@@ -216,7 +235,7 @@ sealed partial class Shelf
             if(anchor==anchorHover) return;
             anchorHover=anchor;
             Cursor=anchor?Cursors.SizeAll:Cursors.Default;
-            anchorHelp.SetToolTip(this,anchor?"拖动星核移动 · 快速点击同心圆 4 次回收":null);
+            anchorHelp.SetToolTip(this,anchor?"拖动星核移动 · 快速点击同心圆 3 次回收":null);
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false); }
         protected override void OnMouseCaptureChanged(EventArgs e) {
@@ -229,10 +248,7 @@ sealed partial class Shelf
             if(moved) MoveAnchor(windowStart+((Size)Cursor.Position-(Size)down));
             pressed=false; Capture=false;
             if(moved || !targetPressed || !OverTarget(e.Location)) { taps.Clear(); return; }
-            long now=Stopwatch.GetTimestamp();
-            while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*TapWindowMs/1000) taps.Dequeue();
-            taps.Enqueue(now);
-            if(taps.Count>=ClicksToDismiss) Recall();
+            if(taps.Register()) Recall();
         }
         void Recall() {
             if(recalling) return;
