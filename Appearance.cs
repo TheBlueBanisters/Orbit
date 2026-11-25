@@ -35,9 +35,12 @@ sealed partial class Shelf
     Bitmap surface;
     Bitmap panelShadow,drawerShadow;
     const int ShadowInset=6;
+    float brandCenter,wordmarkCenter;
     [DllImport("OrbitLayout.dll")] static extern bool PresentSurface(IntPtr hwnd,int w,int h,IntPtr pixels,int stride);
 
     void InitializeAppearance() {
+        brandCenter=VisibleVerticalCenter((Bitmap)brandMark);
+        wordmarkCenter=VisibleVerticalCenter((Bitmap)wordmark);
         daylight=IsDay?1:0;
         themeMotion.Tick+=delegate {
             float progress=Math.Min(1,themeElapsed.ElapsedMilliseconds/220f);
@@ -65,6 +68,16 @@ sealed partial class Shelf
             Invalidate();
         };
         ready=true;
+    }
+    static float VisibleVerticalCenter(Bitmap image) {
+        int top=image.Height,bottom=-1;
+        for(int y=0;y<image.Height;y++) {
+            for(int x=0;x<image.Width;x++) {
+                if(image.GetPixel(x,y).A<64) continue;
+                top=Math.Min(top,y); bottom=y; break;
+            }
+        }
+        return bottom<0?.5f:(top+bottom+1)/(2f*image.Height);
     }
     Color ThemeColor(int night,int day) {
         return Color.FromArgb(Blend((night>>16)&255,(day>>16)&255),
@@ -208,27 +221,27 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g);
+            DrawContents(g,(face.Top+Header)/2f);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
     }
-    static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,bool rightAlign) {
+    static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,float centerY,bool rightAlign) {
         using(var font=new FontFamily(family))
         using(var path=new GraphicsPath())
         using(var transform=new Matrix())
         using(var brush=new SolidBrush(color)) {
             path.AddString(text,font,(int)FontStyle.Regular,size,PointF.Empty,StringFormat.GenericTypographic);
             var ink=path.GetBounds();
-            transform.Translate(x-(rightAlign?ink.Right:ink.Left),Header/2f-ink.Top-ink.Height/2);
+            transform.Translate(x-(rightAlign?ink.Right:ink.Left),centerY-ink.Top-ink.Height/2);
             path.Transform(transform); g.FillPath(brush,path);
         }
     }
-    void DrawContents(Graphics g) {
-        const float mid=Header/2f;
-        g.DrawImage(brandMark,new RectangleF(17,mid-14,28,28));
+    void DrawContents(Graphics g,float mid) {
+        const float brandHeight=28;
+        g.DrawImage(brandMark,new RectangleF(17,mid-brandHeight*brandCenter,brandHeight,brandHeight));
         const float wordHeight=16;
-        var wordBounds=new RectangleF(49,mid-wordHeight/2,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
+        var wordBounds=new RectangleF(49,mid-wordHeight*wordmarkCenter,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
         using(var tint=new ImageAttributes()) {
             if(daylight>0) {
                 // Keep the transparent letter contours and replace their ink color.
@@ -242,7 +255,7 @@ sealed partial class Shelf
             g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
-        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-57,true);
+        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-57,mid,true);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);
