@@ -341,11 +341,13 @@ sealed partial class Shelf
 
     sealed class SatelliteReceiver : Form
     {
+        const float ImpactMs=400, ReceiverMs=465;
         readonly Timer frames=new Timer { Interval=16 };
         readonly Stopwatch visibleFor=new Stopwatch(), sinceLanding=new Stopwatch(), buttonClock;
         readonly CapsuleLayer layer;
         readonly Color panel,ink,edge;
         readonly Point position;
+        readonly float impactReach;
         int returning;
         bool received;
         Color tone;
@@ -357,7 +359,8 @@ sealed partial class Shelf
             Text="Orbit 卫星接收";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
-            int half=(int)Math.Ceiling(28*zoom);
+            impactReach=Math.Max(12,Math.Min(34,(origin.Y-Screen.FromPoint(origin).Bounds.Top)/zoom-2));
+            int half=(int)Math.Ceiling(38*zoom);
             ClientSize=new Size(2*half,2*half);
             position=new Point(origin.X-half,origin.Y-half);
             Location=position;
@@ -392,10 +395,10 @@ sealed partial class Shelf
         }
         bool Render() {
             float landing=sinceLanding.IsRunning?(float)sinceLanding.Elapsed.TotalMilliseconds:0;
-            if(returning==0 && landing>=310) return false;
+            if(returning==0 && landing>=ReceiverMs) return false;
             float fade=Smooth(Fraction((float)visibleFor.Elapsed.TotalMilliseconds/115));
-            if(returning==0) fade*=1-Smooth(Fraction((landing-95)/190));
-            float echo=received?1-Smooth(Fraction(landing/265)):0;
+            if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
+            float echo=received?1-Smooth(Fraction(landing/340)):0;
             Color accent=SatelliteLook.OrbitColor(tone);
             Color surfaceColor=Color.FromArgb((int)Mix(panel.R,SatelliteLook.Shell.R,.58f*echo),
                 (int)Mix(panel.G,SatelliteLook.Shell.G,.58f*echo),(int)Mix(panel.B,SatelliteLook.Shell.B,.58f*echo));
@@ -408,38 +411,55 @@ sealed partial class Shelf
                 g.FillPath(fill,plate); g.DrawPath(outline,plate);
             }
             if(echo>0) {
-                float radius=11+13*Smooth(Fraction(landing/265));
-                using(var ring=new Pen(Alpha(accent,.77f*echo*fade),1.35f))
+                float radius=11+19*Smooth(Fraction(landing/325));
+                using(var ring=new Pen(Alpha(accent,.50f*echo*fade),1.35f))
                     g.DrawEllipse(ring,center.X-radius,center.Y-radius,2*radius,2*radius);
                 using(var inner=new SolidBrush(Alpha(accent,.16f*echo*fade)))
                     g.FillEllipse(inner,center.X-10,center.Y-10,20,20);
             }
             PaintSatelliteGlyph(g,center,buttonClock.Elapsed.TotalSeconds,Alpha(ink,fade),
                 Alpha(received?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
-            if(received && landing<245) PaintImpact(g,center,accent,landing,fade);
+            if(received && landing<ImpactMs) PaintImpact(g,center,accent,landing,fade,impactReach);
             return layer.Present(Handle,position);
         }
-        static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float fade) {
-            float bloom=Smooth(Fraction((milliseconds+14)/40));
-            float intensity=bloom*(1-Smooth(Fraction((milliseconds-36)/209)))*fade;
+        static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float fade,float maxReach) {
+            float bloom=Smooth(Fraction((milliseconds+17)/51));
+            float falloff=Smooth(Fraction((milliseconds-95)/(ImpactMs-95)));
+            float intensity=bloom*(1-falloff)*fade;
+            float reach=Mix(14,maxReach,Smooth(Fraction((milliseconds+28)/108)));
+            float across=reach*.78f;
+            float waist=Mix(4.7f,2.55f,falloff);
             float x=center.X,y=center.Y;
-            float reach=Mix(10,22,Smooth(Fraction((milliseconds+28)/120)));
-            float across=reach*.72f;
+            float radius=Mix(16,33,Smooth(Fraction(milliseconds/190)));
             using(var halo=new GraphicsPath()) {
-                halo.AddEllipse(x-15,y-15,30,30);
+                halo.AddEllipse(x-radius,y-radius,radius*2,radius*2);
                 using(var diffuse=new PathGradientBrush(halo) {
-                    CenterColor=Alpha(accent,.46f*intensity),SurroundColors=new[]{Alpha(accent,0)}
+                    CenterColor=Alpha(accent,.69f*intensity),SurroundColors=new[]{Alpha(accent,0)}
                 }) g.FillPath(diffuse,halo);
             }
-            Color light=Color.FromArgb((accent.R+765)/4,(accent.G+765)/4,(accent.B+765)/4);
-            using(var star=new GraphicsPath()) {
-                star.AddPolygon(new[]{new PointF(x,y-reach),new PointF(x+2.5f,y-2.5f),new PointF(x+across,y),
-                    new PointF(x+2.5f,y+2.5f),new PointF(x,y+reach),new PointF(x-2.5f,y+2.5f),
-                    new PointF(x-across,y),new PointF(x-2.5f,y-2.5f)});
-                using(var shine=new PathGradientBrush(star) {
-                    CenterPoint=center,CenterColor=Alpha(light,intensity),SurroundColors=new[]{Alpha(accent,.15f*intensity)}
-                }) g.FillPath(shine,star);
+            Color light=Color.FromArgb((accent.R+510)/3,(accent.G+510)/3,(accent.B+510)/3);
+            using(var flare=ImpactStar(center,reach,across,waist+2.6f))
+            using(var spill=new PathGradientBrush(flare) {
+                CenterPoint=center,CenterColor=Alpha(accent,.83f*intensity),
+                SurroundColors=new[]{Alpha(accent,.12f*intensity)}
+            }) g.FillPath(spill,flare);
+            using(var star=ImpactStar(center,reach*.97f,across*.97f,waist))
+            using(var shine=new PathGradientBrush(star) {
+                CenterPoint=center,CenterColor=Alpha(light,intensity),
+                SurroundColors=new[]{Alpha(accent,.56f*intensity)}
+            }) g.FillPath(shine,star);
+            using(var core=new SolidBrush(Alpha(light,intensity*(.81f-.35f*falloff)))) {
+                float r=Mix(2.05f,1.30f,falloff);
+                g.FillEllipse(core,x-r,y-r,2*r,2*r);
             }
+        }
+        static GraphicsPath ImpactStar(PointF center,float reach,float across,float waist) {
+            float x=center.X,y=center.Y;
+            var path=new GraphicsPath();
+            path.AddPolygon(new[]{new PointF(x,y-reach),new PointF(x+waist,y-waist),new PointF(x+across,y),
+                new PointF(x+waist,y+waist),new PointF(x,y+reach),new PointF(x-waist,y+waist),
+                new PointF(x-across,y),new PointF(x-waist,y-waist)});
+            return path;
         }
         protected override void Dispose(bool disposing) {
             if(disposing) { frames.Dispose(); layer.Dispose(); }
