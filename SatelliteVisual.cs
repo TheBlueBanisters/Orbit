@@ -113,16 +113,20 @@ sealed partial class Shelf
             }
             return result;
         }
-        public static void PaintCore(Graphics g,PointF center,float scale,Color tone,double seconds) {
+        public static Color OrbitColor(Color tone) {
+            int index=Array.IndexOf(Palette,tone);
+            return OrbitPalette[index>=0?index:0];
+        }
+        public static void PaintCore(Graphics g,PointF center,float scale,Color tone,double seconds,float orbitOpen=1) {
             var state=g.Save();
             g.TranslateTransform(center.X,center.Y);
             g.ScaleTransform(scale,scale);
-            float a=CoreRadius*OrbitReach,b=a*OrbitRatio;
+            float radius=CoreRadius*OrbitReach;
+            float a=radius*Mix(.38f,1,orbitOpen),b=radius*OrbitRatio*Mix(.23f,1,orbitOpen);
             float phase=(float)((seconds/OrbitSeconds*360+30)%360);
-            int index=Array.IndexOf(Palette,tone);
-            var orbitColor=OrbitPalette[index>=0?index:0];
+            var orbitColor=OrbitColor(tone);
             // Draw the far orbit before the opaque target, and the near orbit after it.
-            PaintOrbitHalf(g,a,b,phase,orbitColor,false);
+            if(orbitOpen>.01f) PaintOrbitHalf(g,a,b,phase,orbitColor,false,orbitOpen);
             using(var disc=new SolidBrush(Shell))
                 g.FillEllipse(disc,-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
             float gap=360*GapRatio;
@@ -137,17 +141,18 @@ sealed partial class Shelf
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,initial+drift+gap/2,360-gap);
             }
             using(var centerDot=new SolidBrush(tone)) g.FillEllipse(centerDot,-5,-5,10,10);
-            PaintOrbitHalf(g,a,b,phase,orbitColor,true);
+            if(orbitOpen>.01f) PaintOrbitHalf(g,a,b,phase,orbitColor,true,orbitOpen);
             g.Restore(state);
         }
-        static void PaintOrbitHalf(Graphics g,float a,float b,float phase,Color ink,bool near) {
+        static void PaintOrbitHalf(Graphics g,float a,float b,float phase,Color ink,bool near,float openness) {
             var state=g.Save();
             g.RotateTransform(OrbitTilt);
             var ring=new RectangleF(-a,-b,a*2,b*2);
             float start=near?0:180;
-            using(var halo=new Pen(Alpha(ink,.085f),9))
-            using(var glow=new Pen(Alpha(ink,.15f),5.3f))
-            using(var band=new Pen(Alpha(ink,.70f),OrbitWidth)) {
+            float opacity=Smooth(openness),widthScale=Mix(.52f,1,openness);
+            using(var halo=new Pen(Alpha(ink,.085f*opacity),9*widthScale))
+            using(var glow=new Pen(Alpha(ink,.15f*opacity),5.3f*widthScale))
+            using(var band=new Pen(Alpha(ink,.70f*opacity),OrbitWidth*widthScale)) {
                 g.DrawArc(halo,ring,start,180);
                 g.DrawArc(glow,ring,start,180);
                 g.DrawArc(band,ring,start,180);
@@ -159,10 +164,10 @@ sealed partial class Shelf
                 if(to<=from) continue;
                 var p=EllipsePoint(a,b,tail); var q=EllipsePoint(a,b,tip);
                 var bright=Color.FromArgb((ink.R*3+255)/4,(ink.G*3+255)/4,(ink.B*3+255)/4);
-                using(var tint=SoftSweep(p,q,ink,.24f))
-                using(var shine=SoftSweep(p,q,bright,.57f)) {
-                    using(var aura=new Pen(tint,8))
-                    using(var flare=new Pen(shine,OrbitWidth)) {
+                using(var tint=SoftSweep(p,q,ink,.24f*opacity))
+                using(var shine=SoftSweep(p,q,bright,.57f*opacity)) {
+                    using(var aura=new Pen(tint,8*widthScale))
+                    using(var flare=new Pen(shine,OrbitWidth*widthScale)) {
                         g.DrawArc(aura,ring,from,to-from);
                         g.DrawArc(flare,ring,from,to-from);
                     }

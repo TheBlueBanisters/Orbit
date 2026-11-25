@@ -341,14 +341,15 @@ sealed partial class Shelf
 
     sealed class SatelliteFlight : Form
     {
-        const int TravelMs=465,ExpandMs=195,DeployMs=230,CollapseMs=175,ReturnMs=660;
-        const float MeteorReach=186;
+        const int LaunchFoldMs=125,TravelMs=510,ExpandMs=225;
+        const int DeployFoldMs=100,DeployMs=220,DeployOpenMs=168,CollapseMs=190,ReturnMs=690;
+        const float MeteorReach=325;
         readonly SatelliteMotion mode;
         readonly RectangleF start,end;
         readonly Point origin;
         readonly Satellite reminder;
         readonly float zoom;
-        readonly float padding;
+        readonly float padLeft,padTop,bodyHeight;
         readonly Color tone;
         readonly double draftSeconds;
         readonly string draftText;
@@ -370,9 +371,21 @@ sealed partial class Shelf
             Text="Orbit 卫星动效";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
-            padding=mode==SatelliteMotion.Deploy?9:MeteorReach+12;
-            ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+2*padding*zoom),
-                (int)Math.Ceiling(Math.Max(start.Height,end.Height)+2*padding*zoom));
+            bodyHeight=Math.Max(start.Height,end.Height)/zoom;
+            padLeft=padTop=16;
+            float padRight=16,padBottom=16;
+            if(mode!=SatelliteMotion.Deploy) {
+                var a=mode==SatelliteMotion.Launch?origin:CoreAnchor(start);
+                var b=mode==SatelliteMotion.Launch?CoreAnchor(end):origin;
+                float dx=(b.X-a.X)/zoom,dy=(b.Y-a.Y)/zoom;
+                float horizontal=Math.Min(MeteorReach,Math.Abs(dx)),vertical=Math.Min(MeteorReach,Math.Abs(dy));
+                // The long wake stays behind the direction of flight. Reserve extra vertical room for the curve.
+                if(dx>=0) padLeft+=horizontal; else padRight+=horizontal;
+                if(dy>=0) padTop+=vertical; else padBottom+=vertical;
+                padTop+=53; padBottom+=53;
+            }
+            ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+(padLeft+padRight)*zoom),
+                (int)Math.Ceiling((bodyHeight+padTop+padBottom)*zoom));
             layer=new CapsuleLayer(ClientSize);
             frames.Tick+=delegate { RenderFrame(); };
         }
@@ -402,25 +415,28 @@ sealed partial class Shelf
             float ms=(float)clock.Elapsed.TotalMilliseconds;
             float minWidth=SatelliteLook.CoreOffset*2;
             float w=start.Width/zoom,h=start.Height/zoom;
-            float coreScale=1,shellAlpha=1,contentAlpha=1;
+            float coreScale=1,shellAlpha=1,contentAlpha=1,orbitOpen=1;
             float travel=0;
             PointF flightFrom=PointF.Empty,flightTo=PointF.Empty;
             PointF anchor;
             bool done;
             switch(mode) {
                 case SatelliteMotion.Launch:
-                    travel=Fraction(ms/TravelMs);
-                    float grow=Smooth(Fraction((ms-TravelMs)/ExpandMs));
+                    float leave=ms-LaunchFoldMs, landed=leave-TravelMs;
+                    travel=Fraction(leave/TravelMs);
+                    float grow=Smooth(Fraction(landed/ExpandMs));
+                    orbitOpen=leave<0?1-Smooth(Fraction(ms/LaunchFoldMs)):Smooth(Fraction((landed-24)/185));
                     flightFrom=origin; flightTo=CoreAnchor(end);
                     anchor=Travel(flightFrom,flightTo,travel);
                     coreScale=Mix(.36f,1,Smooth(travel));
                     w=Mix(minWidth,end.Width/zoom,grow);
                     shellAlpha=Smooth(Fraction(grow*3));
                     contentAlpha=Smooth(Fraction((grow-.58f)/.42f));
-                    done=ms>=TravelMs+ExpandMs;
+                    done=landed>=ExpandMs;
                     break;
                 case SatelliteMotion.Recall:
                     float collapse=Smooth(Fraction(ms/CollapseMs));
+                    orbitOpen=1-Smooth(Fraction(ms/(CollapseMs-22)));
                     travel=Fraction((ms-CollapseMs)/ReturnMs);
                     flightFrom=CoreAnchor(start); flightTo=origin;
                     anchor=Travel(flightFrom,flightTo,travel);
@@ -432,22 +448,24 @@ sealed partial class Shelf
                     done=ms>=CollapseMs+ReturnMs;
                     break;
                 default:
-                    float settle=Smooth(Fraction(ms/DeployMs));
+                    float shift=ms-DeployFoldMs;
+                    float settle=Smooth(Fraction(shift/DeployMs));
+                    orbitOpen=shift<0?1-Smooth(Fraction(ms/DeployFoldMs)):Smooth(Fraction((shift-DeployMs)/DeployOpenMs));
                     var a=CoreAnchor(start); var b=CoreAnchor(end);
                     anchor=new PointF(Mix(a.X,b.X,settle),Mix(a.Y,b.Y,settle));
                     w=Mix(start.Width,end.Width,settle)/zoom;
                     h=Mix(start.Height,end.Height,settle)/zoom;
-                    done=ms>=DeployMs;
+                    done=shift>=DeployMs+DeployOpenMs;
                     break;
             }
-            var face=new RectangleF(padding,(Height/zoom-h)/2,w,h);
+            var face=new RectangleF(padLeft,padTop+(bodyHeight-h)/2,w,h);
             var core=SatelliteLook.CoreCenter(face);
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
             SatelliteLook.PaintShell(g,face,shellAlpha);
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds);
+            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(contentAlpha>0)
                 SatelliteLook.PaintInfo(g,face,draftText,draftFont,tone,SatelliteLook.TitleLineHeight,contentAlpha);
@@ -458,7 +476,7 @@ sealed partial class Shelf
             const int segments=16;
             var points=new PointF[segments+1];
             points[0]=core;
-            float oldest=Math.Max(0,progress-.37f),recent=progress;
+            float oldest=Math.Max(0,progress-.53f),recent=progress;
             // Keep the tail on the actual curve, including on long flights across the desktop.
             float limit=MeteorReach*zoom;
             for(int i=0;i<9;i++) {
@@ -469,9 +487,9 @@ sealed partial class Shelf
                 else recent=sample;
             }
             float tailStart=recent;
-            var first=Travel(from,to,Math.Max(0,progress-.37f));
+            var first=Travel(from,to,Math.Max(0,progress-.53f));
             float sx=first.X-anchor.X,sy=first.Y-anchor.Y;
-            if(sx*sx+sy*sy<=limit*limit) tailStart=Math.Max(0,progress-.37f);
+            if(sx*sx+sy*sy<=limit*limit) tailStart=Math.Max(0,progress-.53f);
             for(int i=1;i<=segments;i++) {
                 var earlier=Travel(from,to,Mix(progress,tailStart,i/(float)segments));
                 float x=(earlier.X-anchor.X)/zoom,y=(earlier.Y-anchor.Y)/zoom;
@@ -481,11 +499,31 @@ sealed partial class Shelf
             float dx=core.X-tail.X,dy=core.Y-tail.Y;
             float reach=(float)Math.Sqrt(dx*dx+dy*dy);
             if(reach<1) return;
-            float strength=Smooth(Fraction(progress/.09f))*(1-Smooth(Fraction((progress-.88f)/.12f)));
+            float strength=Smooth(Fraction(progress/.075f))*(1-Smooth(Fraction((progress-.91f)/.09f)));
             float nx=-dy/reach,ny=dx/reach;
-            PaintStreak(g,points,nx,ny,8,Alpha(tone,.22f*strength));
-            PaintStreak(g,points,nx,ny,4.1f,Alpha(tone,.76f*strength));
-            PaintStreak(g,points,nx,ny,1.8f,Alpha(Color.FromArgb(226,249,255),.98f*strength));
+            var flame=SatelliteLook.OrbitColor(tone);
+            PaintStreak(g,points,nx,ny,19,Alpha(flame,.14f*strength));
+            PaintStreak(g,points,nx,ny,13,Alpha(flame,.24f*strength));
+            PaintStreak(g,points,nx,ny,7.4f,Alpha(flame,.93f*strength));
+            PaintStreak(g,points,nx,ny,3,Alpha(Color.FromArgb(233,252,255),strength));
+            PaintSparks(g,points,nx,ny,flame,strength);
+            using(var orb=new GraphicsPath()) {
+                orb.AddEllipse(core.X-25,core.Y-25,50,50);
+                using(var flare=new PathGradientBrush(orb) {
+                    CenterColor=Alpha(flame,.73f*strength),SurroundColors=new[]{Alpha(flame,0)}
+                }) g.FillPath(flare,orb);
+            }
+        }
+        static void PaintSparks(Graphics g,PointF[] spine,float nx,float ny,Color color,float strength) {
+            for(int i=2;i<spine.Length-2;i++) {
+                float progress=i/(float)(spine.Length-1);
+                float opacity=(1-progress)*strength;
+                float separation=(i%2==0?-1:1)*(7+i%4*3)*progress;
+                var p=spine[i]; var q=spine[i+1];
+                using(var ink=new Pen(Alpha(color,.62f*opacity),1.1f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
+                    g.DrawLine(ink,p.X+nx*separation,p.Y+ny*separation,
+                        Mix(p.X,q.X,.58f)+nx*separation,Mix(p.Y,q.Y,.58f)+ny*separation);
+            }
         }
         static void PaintStreak(Graphics g,PointF[] spine,float nx,float ny,float width,Color ink) {
             int last=spine.Length-1;
