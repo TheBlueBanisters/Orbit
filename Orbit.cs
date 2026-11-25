@@ -253,7 +253,7 @@ sealed partial class Shelf : Form
         var client=PointToClient(new Point(e.X,e.Y));
         if(exporting!=null) {
             returned=true;
-            if(TrackRecyclerTarget(client)) RecycleEntry(exporting);
+            if(TrackRecyclerTarget(client)) RecycleEntry(exporting,client);
             else { exporting.Position=DragPosition(client); if(!Save()) exporting.Position=original; }
             return;
         }
@@ -291,7 +291,7 @@ sealed partial class Shelf : Form
             }
 
             // Keep capture inside the shelf, including the toolbar. Hand off to Windows at its boundary.
-            recycleHold.Stop();
+            StopRecycleHold();
             shelfDragging=recycleHot=false;
             var item=held;
             held=null; exporting=item; returned=false; Capture=false;
@@ -333,8 +333,8 @@ sealed partial class Shelf : Form
         if(e.Button==MouseButtons.Left) toolbarPressed=false;
         if(e.Button==MouseButtons.Left && held!=null) {
             var item=held;
-            if(shelfDragging && ClientRectangle.Contains(e.Location)) {
-                if(TrackRecyclerTarget(e.Location)) RecycleEntry(item);
+            if(shelfDragging && !RecycleEscapeDown() && ClientRectangle.Contains(e.Location)) {
+                if(TrackRecyclerTarget(e.Location)) RecycleEntry(item,e.Location);
                 else {
                     item.Position=DragPosition(e.Location);
                     if(!Save()) item.Position=original;

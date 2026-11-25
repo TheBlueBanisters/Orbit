@@ -9,50 +9,63 @@ using System.Windows.Forms;
 
 sealed partial class Shelf
 {
-    const int RecycleHoldMs=450, RecyclerCloseMs=175, ShatterMs=410;
-    const float DustReach=73;
+    const int RecycleHoldMs=450, RecyclerCloseMs=175, RecyclerIntakeMs=435;
+    const int RecyclerEscapeId=1, HotKeyMessage=0x0312;
+    const uint HotKeyNoRepeat=0x4000;
+    const float VortexRadius=24, VortexAspect=.985f, VortexSpin=49, DustReach=33;
     const float RecyclerHalfWidth=38, RecyclerHalfHeight=27;
     readonly Timer recycleHold=new Timer { Interval=20 };
     readonly Stopwatch heldFor=new Stopwatch();
     readonly Stopwatch recyclerOpening=new Stopwatch(), recyclerClosing=new Stopwatch();
     static readonly InfallParticle[] dust=CreateDust();
     bool recycleArmed,shelfDragging,recycleHot;
+    bool recycleEscapeRegistered;
     PointF dragPointer;
     Color[] shards;
-    Bitmap recyclerNebula;
+    Bitmap recyclerNebula,recyclerDepth,intakeIcon;
+    RectangleF intakeOrigin;
     double dustSeconds,previousFrame;
-    float recyclePull;
+    float recyclePull,closingFrom;
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
 
     struct InfallParticle {
-        public float Phase,Lifetime,Angle,Reach,Size;
-        public bool Bright;
+        public float Phase,Lifetime,Angle,Reach,Light;
     }
 
     bool RecyclerVisible { get { return recycleArmed || recyclerClosing.IsRunning; } }
 
     void InitializeRecycler() {
-        recyclerNebula=CreateRecyclerNebula();
+        CreateRecyclerTextures(out recyclerDepth,out recyclerNebula);
         recycleHold.Tick+=delegate {
             if(held==null || !Capture || (Control.MouseButtons&MouseButtons.Left)==0) {
                 CancelRecyclePress();
                 return;
             }
-            if((GetAsyncKeyState((int)Keys.Escape)&0x8000)!=0) {
+            if(RecycleEscapeDown()) {
                 CancelRecyclePress();
                 return;
             }
             if(!recycleArmed && heldFor.ElapsedMilliseconds>=RecycleHoldMs) ArmRecycler();
         };
     }
+    static bool RecycleEscapeDown() { return GetAsyncKeyState((int)Keys.Escape)<0; }
     void StartRecycleHold() {
+        // Receive taps between timer ticks while the inactive shelf owns mouse capture.
+        recycleEscapeRegistered=RegisterHotKey(Handle,RecyclerEscapeId,HotKeyNoRepeat,(uint)Keys.Escape);
         heldFor.Restart();
         recycleHold.Start();
+    }
+    void StopRecycleHold() {
+        recycleHold.Stop();
+        if(recycleEscapeRegistered && IsHandleCreated) UnregisterHotKey(Handle,RecyclerEscapeId);
+        recycleEscapeRegistered=false;
     }
     void ArmRecycler() {
         recycleArmed=true;
         recyclerOpening.Restart();
         recyclerClosing.Reset();
-        shards=null;
+        ClearIntake();
         dustSeconds=previousFrame=0;
         recyclePull=0;
         if(satelliteButtonFrames.Enabled) satelliteButtonFrames.Interval=16;
@@ -61,12 +74,15 @@ sealed partial class Shelf
         Invalidate();
     }
     void EndRecycleGesture() {
-        recycleHold.Stop();
+        StopRecycleHold();
         heldFor.Reset();
         shelfDragging=recycleHot=false;
         if(!recycleArmed) return;
         recycleArmed=false;
-        if(satelliteButtonFrames.Enabled) recyclerClosing.Restart();
+        if(satelliteButtonFrames.Enabled) {
+            closingFrom=RecyclerOpening();
+            recyclerClosing.Restart();
+        }
         else ResetRecyclerMotion();
         Invalidate();
     }
@@ -76,10 +92,13 @@ sealed partial class Shelf
         EndRecycleGesture();
         Invalidate();
     }
-    static PointF RecyclerCenter(float mid) { return new PointF(SatelliteButtonCenter,mid); }
+    static PointF VortexCenter(float mid) {
+        return new PointF(SatelliteButtonCenter,mid);
+    }
     static RectangleF RecyclerBounds(float mid) {
-        var center=RecyclerCenter(mid);
-        return RectangleF.FromLTRB(center.X-DustReach-8,0,center.X+DustReach+8,center.Y+DustReach*.73f+8);
+        var center=VortexCenter(mid);
+        return RectangleF.FromLTRB(center.X-RecyclerHalfWidth-20,0,
+            center.X+RecyclerHalfWidth+20,center.Y+RecyclerHalfHeight+20);
     }
     static float RecyclerDistance(PointF point,PointF center) {
         float dx=point.X-center.X,dy=point.Y-center.Y;
@@ -87,26 +106,37 @@ sealed partial class Shelf
     }
     bool TrackRecyclerTarget(Point client) {
         var point=new PointF(client.X/scale,client.Y/scale);
-        var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
-        float x=(point.X-center.X)/RecyclerHalfWidth,y=(point.Y-center.Y)/RecyclerHalfHeight;
+        float mid=HeaderCenter(composition?ShadowInset:0);
+        float x=(point.X-SatelliteButtonCenter)/RecyclerHalfWidth,y=(point.Y-mid)/RecyclerHalfHeight;
         bool aimingUp=point.Y<Header || point.Y+12<down.Y/scale;
-        recycleHot=(recycleArmed || aimingUp) && x*x+y*y<=1 && PanelFace(composition).Contains(point);
+        bool overButton=(recycleArmed || aimingUp) && x*x+y*y<=1;
+        recycleHot=overButton && PanelFace(composition).Contains(point);
         if(recycleHot && !recycleArmed) ArmRecycler();
         return recycleHot;
     }
+    float RecyclerOpening() {
+        return satelliteButtonFrames.Enabled?Smooth(Fraction(recyclerOpening.ElapsedMilliseconds/190f)):1f;
+    }
+    RectangleF DragIconBounds(PointF pointer) {
+        var center=VortexCenter(HeaderCenter(composition?ShadowInset:0));
+        float pull=recycleHot?1-Smooth(Fraction((RecyclerDistance(pointer,center)-4)/17)):0;
+        float size=32*(1-pull);
+        var position=new PointF(Mix(pointer.X,center.X,.61f*pull),Mix(pointer.Y,center.Y,.61f*pull));
+        return Centered(new SizeF(size,size),position);
+    }
     void DrawDraggedIcon(Graphics g) {
         if(!shelfDragging || held==null) return;
-        var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
-        float pull=recycleHot?1-Smooth(Fraction((RecyclerDistance(dragPointer,center)-5)/14)):0;
-        float size=32*(1-pull);
-        if(size<1) return;
-        var position=new PointF(Mix(dragPointer.X,center.X,.56f*pull),Mix(dragPointer.Y,center.Y,.56f*pull));
-        g.DrawImage(ItemIcon(held.Path),Centered(new SizeF(size,size),position));
+        var bounds=DragIconBounds(dragPointer);
+        if(bounds.Width>=1) g.DrawImage(ItemIcon(held.Path),bounds);
     }
-    void RecycleEntry(Entry entry) {
+    void RecycleEntry(Entry entry,Point client) {
         entry.Position=original;
-        Color[] palette=SystemInformation.IsMenuAnimationEnabled?FragmentColors(ItemIcon(entry.Path)):null;
-        if(RemoveEntry(entry)) shards=palette;
+        if(satelliteButtonFrames.Enabled) {
+            intakeIcon=(Bitmap)ItemIcon(entry.Path).Clone();
+            intakeOrigin=DragIconBounds(new PointF(client.X/scale,client.Y/scale));
+            shards=FragmentColors(intakeIcon);
+        }
+        if(!RemoveEntry(entry)) ClearIntake();
     }
     static Color[] FragmentColors(Bitmap icon) {
         var colors=new List<Color>();
@@ -116,15 +146,19 @@ sealed partial class Shelf
         }
         return colors.Count==0?new[]{Color.FromArgb(143,205,198)}:colors.ToArray();
     }
-    void ResetRecyclerMotion() {
+    void ClearIntake() {
+        if(intakeIcon!=null) { intakeIcon.Dispose(); intakeIcon=null; }
         shards=null;
+    }
+    void ResetRecyclerMotion() {
+        ClearIntake();
         recyclerClosing.Reset();
         recyclerOpening.Reset();
         satelliteHover=false;
         satelliteButtonFrames.Interval=NormalSatelliteFrameMs;
     }
     bool UpdateRecyclerFrame() {
-        if(recyclerClosing.IsRunning && recyclerClosing.ElapsedMilliseconds>=(shards==null?RecyclerCloseMs:ShatterMs)) {
+        if(recyclerClosing.IsRunning && recyclerClosing.ElapsedMilliseconds>=(intakeIcon==null?RecyclerCloseMs:RecyclerIntakeMs)) {
             ResetRecyclerMotion();
             Invalidate();
         }
@@ -134,87 +168,113 @@ sealed partial class Shelf
         previousFrame=now;
         float pull=0;
         if(recycleArmed) {
-            var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
-            pull=1-Smooth(Fraction((RecyclerDistance(Logical(PointToClient(Cursor.Position)),center)-15)/52));
-            if(recycleHot) pull=Math.Max(.74f,pull);
+            var center=VortexCenter(HeaderCenter(composition?ShadowInset:0));
+            pull=1-Smooth(Fraction((RecyclerDistance(Logical(PointToClient(Cursor.Position)),center)-11)/43));
+            if(recycleHot) pull=Math.Max(.66f,pull);
         }
         recyclePull=Mix(recyclePull,pull,Fraction(dt*13));
-        dustSeconds+=dt*(1+recyclePull*.86f);
+        dustSeconds+=dt*(1+recyclePull*.79f);
         return true;
     }
     void PaintRecycler(Graphics g,float mid) {
-        var center=RecyclerCenter(mid);
         bool animate=satelliteButtonFrames.Enabled;
         float closing=recyclerClosing.ElapsedMilliseconds;
-        float fade=recycleArmed
-            ? (animate?Smooth(Fraction(recyclerOpening.ElapsedMilliseconds/185f)):1f)
-            : 1-Smooth(Fraction(shards==null?closing/RecyclerCloseMs:(closing-76)/240));
+        bool consuming=intakeIcon!=null;
+        float appear=recycleArmed?RecyclerOpening():Mix(closingFrom,1,consuming?Smooth(Fraction(closing/94f)):0);
+        float exit=consuming?Fraction((closing-180)/(RecyclerIntakeMs-180)):Fraction(closing/RecyclerCloseMs);
+        float fade=appear*(1-Smooth(exit));
+        var center=VortexCenter(mid);
         float pull=animate?recyclePull:(recycleHot?1:0);
-        var tint=ThemeColor(0x5cc7be,0x288c81);
-        var shine=ThemeColor(0xdafbf0,0x95ead8);
         var state=g.Save();
-        using(var clip=Rounded(PanelFace(composition),8)) g.SetClip(clip,CombineMode.Intersect);
-        PaintNebula(g,center,fade,pull);
-        if(animate) PaintDust(g,center,tint,shine,fade,pull);
-        if(shards!=null) PaintShards(g,center,Fraction(closing/ShatterMs));
+        var face=PanelFace(composition);
+        g.SetClip(RectangleF.FromLTRB(face.Left,0,face.Right,face.Bottom),CombineMode.Intersect);
+        PaintNebula(g,center,fade,pull,animate);
+        if(animate) PaintDust(g,center,fade,pull);
+        if(consuming) PaintIntake(g,center,closing);
         g.Restore(state);
     }
-    void PaintNebula(Graphics g,PointF center,float fade,float pull) {
-        if(fade<=0) return;
-        float radius=Mix(29,62+7*pull,fade);
+    void PaintNebula(Graphics g,PointF center,float fade,float pull,bool animate) {
+        if(fade<.01f) return;
+        float radius=Mix(9,VortexRadius+1.4f*pull,fade);
         var state=g.Save();
         g.TranslateTransform(center.X,center.Y);
-        g.RotateTransform(-18);
-        g.ScaleTransform(1,.71f);
-        g.RotateTransform(26-(float)(dustSeconds*23%360));
-        using(var colors=new ImageAttributes()) {
-            colors.SetColorMatrix(new ColorMatrix {
-                Matrix00=Mix(1,.79f,daylight),Matrix11=Mix(1,.86f,daylight),Matrix22=Mix(1,.92f,daylight),
-                Matrix33=fade*(.88f+.12f*pull)
-            });
-            g.DrawImage(recyclerNebula,new[]{new PointF(-radius,-radius),new PointF(radius,-radius),new PointF(-radius,radius)},
-                new RectangleF(0,0,recyclerNebula.Width,recyclerNebula.Height),GraphicsUnit.Pixel,colors);
+        g.ScaleTransform(1,VortexAspect);
+        g.RotateTransform(32-(float)(dustSeconds*VortexSpin%360));
+        PaintRecyclerImage(g,recyclerDepth,new RectangleF(-radius,-radius,2*radius,2*radius),fade);
+        PaintRecyclerImage(g,recyclerNebula,new RectangleF(-radius,-radius,2*radius,2*radius),fade*(.86f+.14f*pull),daylight);
+        if(animate) {
+            for(int layer=0;layer<2;layer++) {
+                float t=(float)((dustSeconds*.52+layer*.5)%1);
+                float opacity=(float)Math.Sin(t*Math.PI)*fade*(.31f+.19f*pull);
+                float reach=radius*Mix(.90f,.33f,t*t);
+                var wisp=g.Save();
+                g.RotateTransform(27-53*t);
+                PaintRecyclerImage(g,recyclerNebula,new RectangleF(-reach,-reach,reach*2,reach*2),opacity,daylight);
+                g.Restore(wisp);
+            }
         }
         g.Restore(state);
     }
-    // Render the gas once. Uneven ridges in the logarithmic spiral leave a soft, open core.
-    static Bitmap CreateRecyclerNebula() {
+    static void PaintRecyclerImage(Graphics g,Bitmap source,RectangleF bounds,float opacity,float theme=0) {
+        if(opacity<=.008f) return;
+        using(var colors=new ImageAttributes()) {
+            colors.SetColorMatrix(new ColorMatrix {
+                Matrix00=Mix(1,.82f,theme),Matrix11=Mix(1,.89f,theme),Matrix22=Mix(1,.96f,theme),Matrix33=opacity
+            });
+            g.DrawImage(source,new[]{bounds.Location,new PointF(bounds.Right,bounds.Top),new PointF(bounds.Left,bounds.Bottom)},
+                new RectangleF(0,0,source.Width,source.Height),GraphicsUnit.Pixel,colors);
+        }
+    }
+    // Bake the shadow well and gas separately so the wisps can sink without moving the dark center.
+    static void CreateRecyclerTextures(out Bitmap depth,out Bitmap nebula) {
         const int size=256;
-        var map=new int[size*size];
+        var shadow=new int[size*size];
+        var gas=new int[size*size];
         for(int y=0;y<size;y++) {
             for(int x=0;x<size;x++) {
                 float u=(x+.5f)*2/size-1,v=(y+.5f)*2/size-1;
                 float radius=(float)Math.Sqrt(u*u+v*v);
                 if(radius>=1) continue;
                 double angle=Math.Atan2(v,u);
-                float billows=NebulaNoise(u*3.9f+12,v*3.9f+26);
-                float wisps=NebulaNoise(u*8.2f-3,v*8.2f+9);
+                float billows=NebulaNoise(u*4.1f+12,v*4.1f+26);
+                float wisps=NebulaNoise(u*9.5f-3,v*9.5f+9);
                 float grain=NebulaNoise(u*23+21,v*23+.8f);
-                double curl=angle-2.75*Math.Log(radius+.16)+.90*(billows-.5)+.28*(wisps-.5);
+                double curl=angle-2.65*Math.Log(radius+.13)+.89*(billows-.5)+.30*(wisps-.5);
                 float crest=(float)(.5+.5*Math.Cos(curl*2));
-                float split=(float)(.5+.5*Math.Cos(curl*2+.88));
-                float broad=crest*crest*(.59f+.41f*(float)Math.Cos(curl-.4));
-                float thread=split*split*split*split*(.31f+.69f*wisps);
-                float third=(float)(.5+.5*Math.Cos(curl*3-1.2));
-                float knots=Smooth(Fraction(billows*.78f+wisps*.53f+grain*.21f-.15f));
-                float eye=radius+.036f*(float)Math.Sin(2*angle+.7)+.062f*(billows-.5f);
-                float inner=Smooth(Fraction((eye-.046f)/.20f));
-                float outer=1-Smooth(Fraction((radius-.49f+.17f*(billows-.5f))/.48f));
-                float density=inner*outer*(.11f*knots+(.91f*broad+.66f*thread+.18f*third*third)*(.26f+.74f*knots));
-                float warm=(float)(.5+.5*Math.Cos(angle+.70+radius*3.6+2.4*billows));
-                float energy=Smooth(Fraction(.83f*thread+.71f*broad+.23f*knots))*(1-.21f*radius);
-                int alpha=(int)(255*Fraction(density));
-                int red=(int)(alpha*Mix(25,Mix(148,183,warm),energy)/255);
-                int green=(int)(alpha*Mix(53,Mix(198,248,warm),energy)/255);
-                int blue=(int)(alpha*Mix(81,Mix(249,226,warm),energy)/255);
-                map[y*size+x]=(alpha<<24)|(red<<16)|(green<<8)|blue;
+                float split=(float)(.5+.5*Math.Cos(curl*2+.63+.7*wisps));
+                float broad=crest*crest*(.66f+.34f*(float)Math.Cos(curl-.5));
+                float thread=split*split*split*split*(.23f+.77f*wisps);
+                float fringe=(float)(.5+.5*Math.Cos(curl*3-1.4));
+                float structure=Smooth(Fraction(billows*.88f+wisps*.49f+grain*.22f-.17f));
+                float contour=radius+.04f*(float)Math.Sin(2*angle+.7)+.064f*(billows-.5f);
+                float edge=1-Smooth(Fraction((contour-.51f)/.46f));
+                float basin=1-Smooth(Fraction((contour-.07f)/.61f));
+                float shade=edge*Mix(.35f,.99f,basin);
+                shadow[y*size+x]=Premultiplied(shade,Mix(13,3,basin),Mix(28,8,basin),Mix(43,16,basin));
+
+                float mouth=Smooth(Fraction((contour-.16f)/.22f));
+                float density=mouth*edge*(.17f*structure+(.79f*broad+.56f*thread+.14f*fringe*fringe)*(.35f+.65f*structure));
+                float warm=(float)(.5+.5*Math.Cos(angle+.94+radius*4+2.6*billows));
+                float energy=Smooth(Fraction(.73f*thread+.70f*broad+.23f*structure))*(1-.19f*radius);
+                gas[y*size+x]=Premultiplied(density,
+                    Mix(21,Mix(101,137,warm),energy),
+                    Mix(46,Mix(146,207,warm),energy),
+                    Mix(71,Mix(208,185,warm),energy));
             }
         }
-        var nebula=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
-        var pixels=nebula.LockBits(new Rectangle(0,0,size,size),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+        depth=RecyclerBitmap(size,shadow);
+        nebula=RecyclerBitmap(size,gas);
+    }
+    static int Premultiplied(float opacity,float red,float green,float blue) {
+        float a=Fraction(opacity);
+        return ((int)(255*a)<<24)|((int)(red*a)<<16)|((int)(green*a)<<8)|(int)(blue*a);
+    }
+    static Bitmap RecyclerBitmap(int size,int[] map) {
+        var bitmap=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
+        var pixels=bitmap.LockBits(new Rectangle(0,0,size,size),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
         try { Marshal.Copy(map,0,pixels.Scan0,map.Length); }
-        finally { nebula.UnlockBits(pixels); }
-        return nebula;
+        finally { bitmap.UnlockBits(pixels); }
+        return bitmap;
     }
     static float NebulaNoise(float x,float y) {
         int left=(int)Math.Floor(x),top=(int)Math.Floor(y);
@@ -231,68 +291,86 @@ sealed partial class Shelf
     }
     static InfallParticle[] CreateDust() {
         var random=new Random(21);
-        var field=new InfallParticle[42];
+        var field=new InfallParticle[34];
         for(int i=0;i<field.Length;i++) {
+            float light=(float)random.NextDouble();
             field[i]=new InfallParticle {
-                Phase=(float)random.NextDouble(),Lifetime=.75f+1.08f*(float)random.NextDouble(),
-                Angle=(float)(random.NextDouble()*Math.PI*2),Reach=34+(DustReach-34)*(float)random.NextDouble(),
-                Size=.56f+.89f*(float)random.NextDouble(),Bright=i%3==0
+                Phase=(float)random.NextDouble(),Lifetime=1.08f+1.52f*(float)random.NextDouble(),
+                Angle=(float)(random.NextDouble()*Math.PI*2),Reach=21+(DustReach-21)*(float)random.NextDouble(),
+                Light=light*light
             };
         }
         return field;
     }
-    static PointF DustPosition(InfallParticle particle,PointF center,float t) {
-        float radius=Mix(particle.Reach,8,t*(.40f+.60f*t));
-        double angle=particle.Angle-(2.6+particle.Phase*1.25)*t*(.36+.64*t);
-        float x=radius*(float)Math.Cos(angle),y=radius*(float)Math.Sin(angle);
-        return new PointF(center.X+x+.07f*y,center.Y+.51f*y-.10f*x+.16f*(radius-8));
+    static PointF VortexPoint(PointF center,float reach,double angle) {
+        return new PointF(center.X+reach*(float)Math.Cos(angle),center.Y+VortexAspect*reach*(float)Math.Sin(angle));
     }
-    void PaintDust(Graphics g,PointF center,Color tint,Color shine,float fade,float pull) {
-        var shadow=ThemeColor(0x528488,0x3a6569);
-        using(var trail=new Pen(tint) { StartCap=LineCap.Round,EndCap=LineCap.Round })
-        using(var speck=new SolidBrush(shine)) {
+    static PointF DustPosition(InfallParticle particle,PointF center,float t) {
+        float radius=Mix(particle.Reach,3.5f,t*(.26f+.74f*t));
+        double angle=particle.Angle-(1.62+particle.Phase*.76)*t*(.38+.62*t);
+        return VortexPoint(center,radius,angle);
+    }
+    static Color ParticleColor(Color shadow,Color light,float t) {
+        return Color.FromArgb((int)Mix(shadow.R,light.R,t),(int)Mix(shadow.G,light.G,t),(int)Mix(shadow.B,light.B,t));
+    }
+    void PaintDust(Graphics g,PointF center,float fade,float pull) {
+        var deep=ThemeColor(0x466c83,0x405e76);
+        var lit=ThemeColor(0x8ebbb9,0x74a7a8);
+        using(var trail=new Pen(deep) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
             foreach(var particle in dust) {
                 float t=(float)((dustSeconds/particle.Lifetime+particle.Phase)%1);
-                var head=DustPosition(particle,center,t);
-                float intensity=fade*Smooth(Fraction(t/.14f))*(1-Smooth(Fraction((t-.82f)/.18f)));
-                intensity*=Smooth(Fraction((head.Y-7)/11));
-                if(intensity<.035f) continue;
-                float tailLength=particle.Bright?.19f:.095f;
-                var middle=DustPosition(particle,center,Math.Max(0,t-tailLength*.42f));
-                var tail=DustPosition(particle,center,Math.Max(0,t-tailLength));
-                float light=intensity*(.74f+.23f*pull);
-                var ink=particle.Bright?shine:shadow;
-                if(particle.Bright) {
-                    trail.Color=Alpha(tint,.23f*light); trail.Width=particle.Size+2.2f;
-                    g.DrawLine(trail,middle,head);
+                var tip=DustPosition(particle,center,t);
+                float intensity=fade*Smooth(Fraction(t/.19f))*(1-Smooth(Fraction((t-.69f)/.31f)));
+                intensity*=Smooth(Fraction((tip.Y-2)/9))*(.82f+.18f*pull);
+                if(intensity<.03f) continue;
+                var ink=ParticleColor(deep,lit,particle.Light);
+                float start=Math.Max(0,t-Mix(.10f,.22f,particle.Light));
+                var previous=DustPosition(particle,center,start);
+                const int segments=6;
+                for(int step=1;step<=segments;step++) {
+                    float p=step/(float)segments;
+                    var point=DustPosition(particle,center,Mix(start,t,p));
+                    trail.Width=Mix(.35f,.86f,particle.Light)*Mix(.42f,1,p);
+                    trail.Color=Alpha(ink,intensity*Mix(.27f,.76f,particle.Light)*p*p);
+                    g.DrawLine(trail,previous,point);
+                    previous=point;
                 }
-                trail.Width=particle.Size;
-                trail.Color=Alpha(ink,light*(particle.Bright?.20f:.16f));
-                g.DrawLine(trail,tail,middle);
-                trail.Color=Alpha(ink,light*(particle.Bright?.66f:.51f));
-                g.DrawLine(trail,middle,head);
-                float r=particle.Size*(particle.Bright?.85f:.61f);
-                speck.Color=Alpha(ink,light*(particle.Bright?1f:.70f));
-                g.FillEllipse(speck,head.X-r,head.Y-r,2*r,2*r);
             }
         }
     }
-    void PaintShards(Graphics g,PointF center,float t) {
-        const int count=15;
-        var chip=new PointF[4];
-        using(var ink=new SolidBrush(Color.Transparent)) {
+    void PaintIntake(Graphics g,PointF center,float milliseconds) {
+        var origin=new PointF(intakeOrigin.Left+intakeOrigin.Width/2,intakeOrigin.Top+intakeOrigin.Height/2);
+        float distance=RecyclerDistance(origin,center);
+        double angle=Math.Atan2(origin.Y-center.Y,origin.X-center.X);
+        float t=Fraction(milliseconds/224f);
+        float size=intakeOrigin.Width*(1-Smooth(t));
+        if(size>=1) {
+            var iconCenter=VortexPoint(center,distance*(1-t*(.25f+.75f*t)),angle-.80f*t*t);
+            var iconState=g.Save();
+            g.TranslateTransform(iconCenter.X,iconCenter.Y);
+            g.RotateTransform(-24*t);
+            PaintRecyclerImage(g,intakeIcon,new RectangleF(-size/2,-size/2,size,size),1-Smooth(Fraction((t-.18f)/.82f)));
+            g.Restore(iconState);
+        }
+        float breaking=Fraction((milliseconds-44)/238f);
+        float sheen=Smooth(Fraction(breaking/.26f))*(1-Smooth(Fraction((breaking-.37f)/.63f)));
+        if(sheen<=.01f) return;
+        const int count=9;
+        var dustTone=ThemeColor(0x4d8794,0x486976);
+        using(var filament=new Pen(dustTone) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
             for(int i=0;i<count;i++) {
-                double angle=i*Math.PI*2/count+t*.65f;
-                float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
-                float radius=Mix(13,29+(i%4)*2.7f,1-(1-t)*(1-t));
-                float x=center.X+radius*dx,y=center.Y+.75f*radius*dy;
-                float size=(1.15f+(i%4)*.53f)*(1-t*.75f);
-                chip[0]=new PointF(x+1.55f*dx*size,y+1.55f*dy*size);
-                chip[1]=new PointF(x-dy*size,y+dx*size);
-                chip[2]=new PointF(x-.86f*dx*size,y-.86f*dy*size);
-                chip[3]=new PointF(x+.54f*dy*size,y-.54f*dx*size);
-                ink.Color=Alpha(shards[(i*3)%shards.Length],.98f*(1-Smooth(t)));
-                g.FillPolygon(ink,chip);
+                float progress=Fraction(breaking*(.85f+.067f*(i%5)));
+                float reach=(Math.Max(9,distance*.88f)+2.5f*(i%4))*(1-progress*progress);
+                double direction=angle+(i-4)*.24f-(1.3f+.08f*i)*progress;
+                var tip=VortexPoint(center,reach,direction);
+                var middle=VortexPoint(center,reach+2.4f,direction+.13f);
+                var tail=VortexPoint(center,reach+5f,direction+.25f);
+                var ink=ParticleColor(dustTone,shards[(i*3)%shards.Length],.39f);
+                filament.Width=.56f+(i%3)*.16f;
+                filament.Color=Alpha(ink,sheen*.22f);
+                g.DrawLine(filament,tail,middle);
+                filament.Color=Alpha(ink,sheen*.65f);
+                g.DrawLine(filament,middle,tip);
             }
         }
     }

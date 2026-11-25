@@ -126,8 +126,11 @@ sealed partial class Shelf
     }
     void DisposeAppearance() {
         ready=false;
+        StopRecycleHold();
         recycleHold.Dispose();
+        ClearIntake();
         if(recyclerNebula!=null) recyclerNebula.Dispose();
+        if(recyclerDepth!=null) recyclerDepth.Dispose();
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
@@ -184,6 +187,10 @@ sealed partial class Shelf
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
         if(m.Msg==0x8029) { SetDrawer(false); return; }
+        if(m.Msg==HotKeyMessage && m.WParam.ToInt32()==RecyclerEscapeId) {
+            if(recycleEscapeRegistered && held!=null) CancelRecyclePress();
+            return;
+        }
         // The shelf shows its own menu on mouse-up. DefWindowProc would relay this to Explorer.
         if(m.Msg==0x007b) { m.Result=IntPtr.Zero; return; }
         if(ready && composition && m.Msg==0x000f) {
