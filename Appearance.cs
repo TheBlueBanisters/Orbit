@@ -27,12 +27,13 @@ sealed partial class Shelf
     readonly Stopwatch themeElapsed=new Stopwatch();
     float daylight,themeStart;
     string theme="night";
-    bool composition,queued,menuHover,ready;
+    bool composition,queued,panelDirty,menuHover,ready;
     bool? maskVisible;
     Size maskSize;
     Entry fading;
     float itemAlpha,menuAlpha,oldMenuAlpha;
-    Bitmap surface;
+    Bitmap surface,buttonBackdrop;
+    Rectangle buttonPixels;
     Bitmap panelShadow,drawerShadow;
     const int ShadowInset=6;
     float brandCenter,wordmarkCenter;
@@ -67,6 +68,7 @@ sealed partial class Shelf
             if(t>=1) { motion.Stop(); fading=null; }
             Invalidate();
         };
+        InitializeSatelliteButton();
         ready=true;
     }
     static float VisibleVerticalCenter(Bitmap image) {
@@ -122,10 +124,12 @@ sealed partial class Shelf
         elapsed.Restart(); motion.Start();
     }
     void DisposeAppearance() {
-        CloseSatellites();
         ready=false;
+        satelliteButtonFrames.Dispose();
+        CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
         drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose(); if(surface!=null) surface.Dispose();
+        if(buttonBackdrop!=null) buttonBackdrop.Dispose();
         if(panelShadow!=null) panelShadow.Dispose();
         if(drawerShadow!=null) drawerShadow.Dispose();
     }
@@ -157,8 +161,10 @@ sealed partial class Shelf
         path.CloseFigure(); return path;
     }
     void UpdateMask(bool visible) {
-        if(maskVisible==visible && maskSize==ClientSize) return;
+        bool unchanged=maskVisible==visible && maskSize==ClientSize;
         maskVisible=visible; maskSize=ClientSize;
+        UpdateSatelliteButtonTimer();
+        if(unchanged) return;
         if(!visible) Region=new Region(Rectangle.Empty);
         else if(composition) Region=null;
         else using(var outline=Rounded(new RectangleF(0,0,Width,Height),8*scale)) Region=new Region(outline);
@@ -168,6 +174,10 @@ sealed partial class Shelf
         base.OnInvalidated(e);
         QueueFrame();
     }
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);
+        UpdateSatelliteButtonTimer();
+    }
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
         if(m.Msg==0x8029) { SetDrawer(false); return; }
@@ -176,16 +186,36 @@ sealed partial class Shelf
         }
         base.WndProc(ref m);
     }
-    void QueueFrame() {
-        if(!ready || !composition || queued || !Visible || !IsHandleCreated) return;
+    void QueueFrame(bool glyphOnly=false) {
+        if(!ready || !composition || !Visible || !IsHandleCreated) return;
+        panelDirty|=!glyphOnly;
+        if(queued) return;
         queued=true; BeginInvoke(new Action(delegate {
             queued=false;
-            if(!ready || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
+            if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
             if(surface==null || surface.Size!=ClientSize) {
                 if(surface!=null) surface.Dispose();
                 surface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+                panelDirty=true;
             }
-            using(var g=Graphics.FromImage(surface)) { g.Clear(Color.Transparent); DrawPanel(g,true); }
+            var glyph=SatelliteGlyphBounds();
+            bool redraw=panelDirty || buttonBackdrop==null || glyph!=buttonPixels;
+            if(redraw) {
+                panelDirty=false;
+                using(var g=Graphics.FromImage(surface)) { g.Clear(Color.Transparent); DrawPanel(g,true,false); }
+                if(buttonBackdrop!=null) buttonBackdrop.Dispose();
+                buttonBackdrop=surface.Clone(glyph,PixelFormat.Format32bppPArgb);
+                buttonPixels=glyph;
+            }
+            using(var g=Graphics.FromImage(surface)) {
+                if(!redraw) {
+                    g.CompositingMode=CompositingMode.SourceCopy;
+                    g.DrawImageUnscaled(buttonBackdrop,buttonPixels.Location);
+                    g.CompositingMode=CompositingMode.SourceOver;
+                }
+                SatelliteLook.Setup(g,scale);
+                DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
+            }
             var data=surface.LockBits(ClientRectangle,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
             bool ok;
             try { ok=PresentSurface(Handle,Width,Height,data.Scan0,data.Stride); }
@@ -204,7 +234,7 @@ sealed partial class Shelf
             Alignment=align, LineAlignment=StringAlignment.Center, Trimming=StringTrimming.EllipsisCharacter })
             g.DrawString(text,font,brush,bounds,format);
     }
-    void DrawPanel(Graphics g,bool composed) {
+    void DrawPanel(Graphics g,bool composed,bool drawButton=true) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -222,7 +252,7 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g,HeaderCenter(face.Top));
+            DrawContents(g,HeaderCenter(face.Top),drawButton);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
@@ -239,7 +269,7 @@ sealed partial class Shelf
             path.Transform(transform); g.FillPath(brush,path);
         }
     }
-    void DrawContents(Graphics g,float mid) {
+    void DrawContents(Graphics g,float mid,bool drawButton) {
         const float brandHeight=24;
         g.DrawImage(brandMark,new RectangleF(19,mid-brandHeight*brandCenter,brandHeight,brandHeight));
         const float wordHeight=14;
@@ -258,7 +288,7 @@ sealed partial class Shelf
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
         HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-92,mid,true);
-        DrawSatelliteButton(g,mid);
+        DrawSatelliteButton(g,mid,drawButton);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);

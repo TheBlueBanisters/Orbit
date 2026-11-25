@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 sealed partial class Shelf
@@ -11,9 +12,13 @@ sealed partial class Shelf
     const int SatelliteButtonCenter=W-66;
     readonly List<Satellite> satellites=new List<Satellite>();
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
+    readonly Timer satelliteButtonFrames=new Timer { Interval=40 };
+    readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
     SatelliteComposer composer;
+    SatelliteReceiver receiver;
     bool satelliteHover;
     int paletteCursor=1;
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     sealed class RecallTaps
     {
         readonly Queue<long> taps=new Queue<long>();
@@ -41,18 +46,42 @@ sealed partial class Shelf
         return p.Y>=0 && p.Y<Header && p.X>=W-82 && p.X<W-45;
     }
     string SatelliteHelp() { return "创建游离卫星 · "+satellites.Count+" / "+SatelliteLimit; }
-    void DrawSatelliteButton(Graphics g,float mid) {
+    void InitializeSatelliteButton() {
+        satelliteButtonFrames.Tick+=delegate {
+            if(WindowFromPoint(SatelliteOrigin())!=Handle) return;
+            if(composition) QueueFrame(true);
+            else Invalidate(SatelliteGlyphBounds());
+        };
+    }
+    void UpdateSatelliteButtonTimer() {
+        if(ready) satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
+    }
+    Rectangle SatelliteGlyphBounds() {
+        float mid=HeaderCenter(composition?ShadowInset:0);
+        return Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(
+            (int)Math.Floor((SatelliteButtonCenter-12)*scale),(int)Math.Floor((mid-12)*scale),
+            (int)Math.Ceiling((SatelliteButtonCenter+12)*scale),(int)Math.Ceiling((mid+12)*scale)));
+    }
+    static void PaintSatelliteGlyph(Graphics g,PointF center,double seconds,Color stroke,Color core,float expansion=0) {
+        float outer=8+1.7f*expansion,inner=4.3f+.7f*expansion;
+        using(var mark=new Pen(stroke,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+            g.DrawArc(mark,center.X-outer,center.Y-outer,2*outer,2*outer,35+(float)(seconds*38%360),270);
+            g.DrawArc(mark,center.X-inner,center.Y-inner,2*inner,2*inner,200-(float)(seconds*25%360),270);
+        }
+        using(var dot=new SolidBrush(core)) g.FillEllipse(dot,center.X-1.15f,center.Y-1.15f,2.3f,2.3f);
+    }
+    void DrawSatelliteButtonGlyph(Graphics g,float mid) {
+        PaintSatelliteGlyph(g,new PointF(SatelliteButtonCenter,mid),
+            satelliteButtonFrames.Enabled?satelliteButtonClock.Elapsed.TotalSeconds:0,
+            satellites.Count==SatelliteLimit?Muted:Ice,Ice);
+    }
+    void DrawSatelliteButton(Graphics g,float mid,bool drawGlyph) {
         var c=new PointF(SatelliteButtonCenter,mid);
         if(satelliteHover) {
             using(var shape=Rounded(Centered(new SizeF(31,30),c),9))
             using(var fill=new SolidBrush(Color.FromArgb(21,LineColor))) g.FillPath(fill,shape);
         }
-        // Keep the narrow toolbar affordance legible in both Orbit themes.
-        using(var mark=new Pen(satellites.Count==SatelliteLimit?Muted:Ice,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-            g.DrawArc(mark,c.X-8,c.Y-8,16,16,35,270);
-            g.DrawArc(mark,c.X-4.3f,c.Y-4.3f,8.6f,8.6f,200,270);
-        }
-        using(var dot=new SolidBrush(Ice)) g.FillEllipse(dot,c.X-1.15f,c.Y-1.15f,2.3f,2.3f);
+        if(drawGlyph) DrawSatelliteButtonGlyph(g,mid);
     }
     Point SatelliteOrigin() {
         return PointToScreen(new Point((int)Math.Round(SatelliteButtonCenter*scale),
@@ -93,8 +122,21 @@ sealed partial class Shelf
         double draftSeconds=0,string draftText=null,float draftSize=SatelliteLook.TitleSize) {
         if(!SystemInformation.IsMenuAnimationEnabled) { finish(); return; }
         var flight=new SatelliteFlight(mode,zoom,from,to,origin,tone,item,draftSeconds,draftText,draftSize);
+        SatelliteReceiver destination=null;
+        if(mode==SatelliteMotion.Recall) {
+            if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
+                if(receiver!=null) receiver.Dispose();
+                receiver=new SatelliteReceiver(origin,scale,PanelColor,Ice,LineColor,satelliteButtonClock);
+            }
+            destination=receiver;
+            destination.WaitForSatellite(tone);
+        }
         satelliteFlights.Add(flight);
-        flight.Start(delegate { satelliteFlights.Remove(flight); finish(); });
+        flight.Start(delegate(bool reached) {
+            satelliteFlights.Remove(flight);
+            if(destination!=null && !destination.IsDisposed) destination.Receive(tone,reached);
+            finish();
+        });
     }
     void RefreshSatellites() {
         foreach(var satellite in satellites) satellite.RefreshSurface();
@@ -102,6 +144,7 @@ sealed partial class Shelf
     void CloseSatellites() {
         foreach(var flight in satelliteFlights.ToArray()) flight.Dispose();
         satelliteFlights.Clear();
+        if(receiver!=null) { receiver.Dispose(); receiver=null; }
         if(composer!=null) composer.Dispose();
         foreach(var satellite in satellites.ToArray()) satellite.Dispose();
         satellites.Clear();

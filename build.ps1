@@ -12,7 +12,11 @@ if ($LASTEXITCODE) { throw 'Shell integration build failed.' }
 if ($LASTEXITCODE) { throw 'Orbit build failed.' }
 $target = Join-Path $PSScriptRoot 'bin\Orbit.exe'
 $running = @(Get-Process -Name Orbit -ErrorAction SilentlyContinue | Where-Object Path -eq $target)
-foreach ($p in $running) { Stop-Process -Id $p.Id; $p.WaitForExit() }
+if ($running.Count) {
+    $close = Start-Process -FilePath (Join-Path $stage 'Orbit.exe') -ArgumentList '--close' -WindowStyle Hidden -Wait -PassThru
+    if ($close.ExitCode -ne 0) { throw 'Could not request a normal exit from Orbit.' }
+    foreach ($p in $running) { if (!$p.WaitForExit(8000)) { throw 'Orbit did not finish exiting.' } }
+}
 Copy-Item -LiteralPath "$stage\OrbitLayout.dll","$stage\Orbit.exe" -Destination (Split-Path $target) -Force
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desktop 'Orbit.lnk'))

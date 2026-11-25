@@ -10,7 +10,7 @@ sealed partial class Shelf
     {
         public const float Width=310, Height=76, Radius=24, ShadowPad=7;
         public const float Padding=10, CoreRadius=31, TargetRadius=26, TextStart=89, ConfirmWidth=36, ConfirmInset=7;
-        public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=1;
+        public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=-2;
         public const string StatusText="任务进行中";
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
@@ -117,6 +117,10 @@ sealed partial class Shelf
             int index=Array.IndexOf(Palette,tone);
             return OrbitPalette[index>=0?index:0];
         }
+        public static Color CoreDotColor(Color tone) {
+            Color light=OrbitColor(tone);
+            return Color.FromArgb((tone.R+light.R+510)/4,(tone.G+light.G+510)/4,(tone.B+light.B+510)/4);
+        }
         public static void PaintCore(Graphics g,PointF center,float scale,Color tone,double seconds,float orbitOpen=1) {
             var state=g.Save();
             g.TranslateTransform(center.X,center.Y);
@@ -139,7 +143,7 @@ sealed partial class Shelf
                     StartCap=LineCap.Round,EndCap=LineCap.Round
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,initial+drift+gap/2,360-gap);
             }
-            using(var centerDot=new SolidBrush(tone)) g.FillEllipse(centerDot,-5,-5,10,10);
+            using(var centerDot=new SolidBrush(CoreDotColor(tone))) g.FillEllipse(centerDot,-5,-5,10,10);
         }
         static void PaintOrbit(Graphics g,Color tone,double seconds,float openness) {
             float radius=CoreRadius*OrbitReach;

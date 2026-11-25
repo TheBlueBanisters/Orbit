@@ -211,11 +211,49 @@ static HRESULT readDesktopGrid(IFolderView* view, POINT& step, std::vector<Deskt
 
 static LONG gridPhase(LONG offset, LONG spacing) { return (offset%spacing+spacing)%spacing; }
 
+static bool pausedAutoArrange;
+
+static HRESULT setAutoArrange(IFolderView* view, bool enabled) {
+    ComPtr<IFolderView2> settings;
+    HRESULT hr=view->QueryInterface(IID_PPV_ARGS(&settings));
+    if (FAILED(hr)) return hr;
+    return settings->SetCurrentFolderFlags(FWF_AUTOARRANGE,enabled?FWF_AUTOARRANGE:0);
+}
+
+static HRESULT pauseAutoArrange(IFolderView* view) {
+    HRESULT before=view->GetAutoArrange();
+    if (before!=S_OK) return before;
+    HRESULT hr=setAutoArrange(view,false);
+    if (SUCCEEDED(hr)) pausedAutoArrange=true;
+    return hr;
+}
+
+static HRESULT resumeAutoArrange(IFolderView* view) {
+    if (!pausedAutoArrange) return S_FALSE;
+    HRESULT hr=view->GetAutoArrange();
+    if (hr==S_FALSE) {
+        hr=setAutoArrange(view,true);
+        if (SUCCEEDED(hr) && view->GetAutoArrange()!=S_OK) hr=E_FAIL;
+    }
+    if (SUCCEEDED(hr)) pausedAutoArrange=false;
+    return hr;
+}
+
+extern "C" __declspec(dllexport) int WINAPI RestoreDesktopSorting() {
+    if (!pausedAutoArrange) return S_FALSE;
+    ComPtr<IFolderView> view;
+    HWND list;
+    HRESULT hr=openDesktopView(view,list);
+    return FAILED(hr) ? hr : resumeAutoArrange(view.Get());
+}
+
 static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
     ComPtr<IFolderView> view;
     HWND list;
     HRESULT hr=openDesktopView(view,list);
     if (FAILED(hr)) return hr;
+    HRESULT arranging=view->GetAutoArrange();
+    if (arranging==S_OK) pausedAutoArrange=false;
     if (!IsWindowVisible(list)) { *collisions=0; return S_OK; }
     POINT origin{},step{};
     if (!ClientToScreen(list,&origin)) return E_FAIL;
@@ -231,12 +269,17 @@ static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
     }
     *collisions=static_cast<int>(blocked.size());
     if (!mode || blocked.empty()) return S_OK;
-    if (view->GetAutoArrange()!=S_FALSE) {
+    if (FAILED(arranging)) return arranging;
+    if (arranging==S_OK) {
         // Changing this Explorer preference requires a deliberate tray menu action.
         if (mode!=2) return S_FALSE;
-        ComPtr<IFolderView2> settings;
-        if (FAILED(hr=view.As(&settings)) || FAILED(hr=settings->SetCurrentFolderFlags(FWF_AUTOARRANGE,0))) return hr;
-        return clearCorner(panel,work,1,collisions);
+        if (FAILED(hr=pauseAutoArrange(view.Get()))) return hr;
+        hr=clearCorner(panel,work,1,collisions);
+        if (FAILED(hr) || *collisions>0) {
+            HRESULT resumed=resumeAutoArrange(view.Get());
+            if (FAILED(resumed)) return resumed;
+        }
+        return hr;
     }
     OffsetRect(&work,-origin.x,-origin.y);
     std::vector<PCUITEMID_CHILD> ids;

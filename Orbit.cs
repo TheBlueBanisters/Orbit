@@ -33,7 +33,7 @@ sealed partial class Shelf : Form
     Entry selected,hover,held,exporting;
     bool returned;
     Point grab,down,original;
-    bool dragging,obstructed,autoArrangeConflict,organizing;
+    bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown;
     string loadError;
     [StructLayout(LayoutKind.Sequential)]
     struct Edges {
@@ -42,6 +42,7 @@ sealed partial class Shelf : Form
     }
     [DllImport("OrbitLayout.dll")] static extern int CheckCorner(Edges panel,Edges work,int mode,out int blocked);
     [DllImport("OrbitLayout.dll")] static extern int OrganizeDesktop(Edges panel,Edges work);
+    [DllImport("OrbitLayout.dll")] static extern int RestoreDesktopSorting();
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("OrbitLayout.dll",CharSet=CharSet.Unicode)] static extern int DragEntry(IntPtr hwnd,string path,out DragDropEffects effect);
     [DllImport("OrbitLayout.dll")] static extern IntPtr DesktopHost();
@@ -51,6 +52,8 @@ sealed partial class Shelf : Form
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd,int index,int value);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point p);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string type,string title);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams {
         get {
@@ -60,17 +63,25 @@ sealed partial class Shelf : Form
         }
     }
     [STAThread]
-    static void Main(string[] args) {
+    static int Main(string[] args) {
         bool organizeDesktop=args.Length==1 && args[0]=="--arrange-desktop";
+        bool closeExisting=args.Length==1 && args[0]=="--close";
         bool first;
         using(var mutex=new Mutex(true,@"Local\Orbit.Desktop.Shelf",out first))
         using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Orbit.Desktop.Reveal"))
         using(var arrange=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\Orbit.Desktop.Arrange")) {
+            if(closeExisting) {
+                if(first) return 0;
+                var host=DesktopHost();
+                var shelf=FindWindowEx(host,IntPtr.Zero,null,"Orbit");
+                return shelf!=IntPtr.Zero && PostMessage(shelf,0x0010,IntPtr.Zero,IntPtr.Zero)?0:1;
+            }
             if(organizeDesktop) arrange.Set();
-            if(!first) { if(!organizeDesktop) signal.Set(); return; }
+            if(!first) { if(!organizeDesktop) signal.Set(); return 0; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using(var shelf=new Shelf(signal,arrange)) Application.Run(shelf);
+            return 0;
         }
     }
     public Shelf(EventWaitHandle signal,EventWaitHandle arrange) {
@@ -83,7 +94,7 @@ sealed partial class Shelf : Form
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
         menu.Items.Add("整理桌面图标",null,delegate { OrganizeIcons(); });
         menu.Items.Add(remove);
-        var manual=menu.Items.Add("关闭桌面自动排列并腾出右上角",null,delegate { CheckLayout(2); });
+        var manual=menu.Items.Add("暂停桌面自动排列",null,delegate { CheckLayout(2); });
         remove.Click+=delegate { RemoveEntry(selected); };
         menu.Items.Add(themeMenu);
         menu.Items.Add("隐藏到托盘",null,delegate { Hide(); });
@@ -100,7 +111,7 @@ sealed partial class Shelf : Form
             },null,Timeout.Infinite,false);
         };
         timer.Tick+=delegate {
-            if(organizing) return;
+            if(organizing || shuttingDown) return;
             if(reveal.WaitOne(0)) Reveal(); else if(Visible && !Capture && !menu.Visible) CheckLayout();
         };
     }
@@ -144,18 +155,19 @@ sealed partial class Shelf : Form
         }
     }
     void CheckLayout(int mode=1) {
+        if(shuttingDown) return;
         DockCorner();
         int blocked;
         int result=CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked);
         autoArrangeConflict=result==1 && blocked>0;
         var host=DesktopHost();
         bool ok=host!=IntPtr.Zero && GetParent(Handle)==host && result>=0 && blocked==0;
-        if(!ok && !obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中切换为手动排列。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
+        if(!ok && !obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中暂停。Orbit 退出时恢复。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
         obstructed=!ok; UpdateMask(ok);
     }
     void Reveal() { Show(); CheckLayout(); }
     void OrganizeIcons() {
-        if(organizing) return;
+        if(organizing || shuttingDown) return;
         organizing=true;
         try {
             DockCorner();
@@ -176,9 +188,24 @@ sealed partial class Shelf : Form
         else if(icons.ContainsKey(entry.Path)) { icons[entry.Path].Dispose(); icons.Remove(entry.Path); }
         selected=hover=null; SetScroll(scroll);
     }
+    void StopDesktopLayout() {
+        if(shuttingDown) return;
+        shuttingDown=true;
+        timer.Stop();
+        if(organizeWait!=null) { organizeWait.Unregister(null); organizeWait=null; }
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        base.OnFormClosing(e);
+        if(e.Cancel) return;
+        StopDesktopLayout();
+        UpdateMask(false);
+        RestoreDesktopSorting();
+    }
     protected override void Dispose(bool disposing) {
-        if(disposing) {
-            if(organizeWait!=null) organizeWait.Unregister(null);
+        if(disposing && !IsDisposed) {
+            StopDesktopLayout();
+            int result=RestoreDesktopSorting();
+            if(result<0) Debug.WriteLine("Unable to restore Explorer auto-arrange: "+result.ToString("X8"));
             timer.Dispose(); DisposeAppearance(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose();
         }
         base.Dispose(disposing);
