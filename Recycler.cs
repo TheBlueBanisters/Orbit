@@ -17,7 +17,7 @@ sealed partial class Shelf
     bool recycleArmed,shelfDragging,recycleHot;
     bool recycleEscapeRegistered;
     PointF dragPointer;
-    Bitmap recyclerNebula,recyclerDepth,intakeIcon;
+    Bitmap recyclerNebula,recyclerDepth,recyclerDayDepth,intakeIcon;
     RectangleF intakeOrigin;
     double dustSeconds,previousFrame;
     float recyclePull,closingFrom;
@@ -27,7 +27,7 @@ sealed partial class Shelf
     bool RecyclerVisible { get { return recycleArmed || recyclerClosing.IsRunning; } }
 
     void InitializeRecycler() {
-        CreateRecyclerTextures(out recyclerDepth,out recyclerNebula);
+        CreateRecyclerTextures(out recyclerDepth,out recyclerDayDepth,out recyclerNebula);
         recycleHold.Tick+=delegate {
             if(held==null || !Capture || (Control.MouseButtons&MouseButtons.Left)==0) {
                 CancelRecyclePress();

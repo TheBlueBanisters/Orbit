@@ -27,8 +27,9 @@ sealed partial class Shelf
         var disc=new RectangleF(-radius,-radius,2*radius,2*radius);
         var state=g.Save();
         g.TranslateTransform(center.X,center.Y);
-        PaintRecyclerImage(g,recyclerDepth,disc,fade);
+        PaintRecyclerImage(g,recyclerDepth,disc,fade*(1-daylight));
         g.RotateTransform(32-(float)(dustSeconds*VortexSpin%360));
+        PaintRecyclerImage(g,recyclerDayDepth,disc,fade*daylight);
         PaintRecyclerImage(g,recyclerNebula,disc,fade*(.86f+.14f*pull),daylight);
         if(animate) {
             for(int layer=0;layer<2;layer++) {
@@ -54,9 +55,10 @@ sealed partial class Shelf
         }
     }
     // Bake the shadow well and gas separately so the wisps can sink without moving the dark center.
-    static void CreateRecyclerTextures(out Bitmap depth,out Bitmap nebula) {
+    static void CreateRecyclerTextures(out Bitmap depth,out Bitmap dayDepth,out Bitmap nebula) {
         const int size=256;
         var shadow=new int[size*size];
+        var dayShadow=new int[size*size];
         var gas=new int[size*size];
         for(int y=0;y<size;y++) {
             for(int x=0;x<size;x++) {
@@ -79,6 +81,18 @@ sealed partial class Shelf
                 float shade=edge*Mix(.50f,.995f,basin);
                 shadow[y*size+x]=Premultiplied(shade,Mix(17,3,basin),Mix(29,7,basin),Mix(47,16,basin));
 
+                // A small well anchors the eye. Trace the outer shadow along the spiral's own wisps.
+                float dayBasin=1-Smooth(Fraction((radius+.042f*(billows-.5f)-.085f)/.43f));
+                float dayContour=radius+.13f*(billows-.5f)+.038f*(float)Math.Sin(angle*3+.60);
+                float hazeEdge=1-Smooth(Fraction((dayContour-.43f)/.53f));
+                float shadedArm=(.59f*broad+.41f*thread)*(.38f+.62f*structure);
+                float dayShade=Mix(hazeEdge*(.025f+.49f*shadedArm),.99f,dayBasin);
+                float coal=dayBasin*dayBasin;
+                dayShadow[y*size+x]=Premultiplied(dayShade,
+                    Mix(Mix(64,96,structure),4,coal),
+                    Mix(Mix(91,118,structure),9,coal),
+                    Mix(Mix(119,144,structure),19,coal));
+
                 float gasEdge=1-Smooth(Fraction((radius-.68f)/.28f));
                 float mouth=Smooth(Fraction((radius-.145f+.028f*(billows-.5f))/.24f));
                 float density=mouth*gasEdge*(.16f*structure+(.80f*broad+.67f*thread+.14f*fringe*fringe)*(.36f+.64f*structure));
@@ -91,6 +105,7 @@ sealed partial class Shelf
             }
         }
         depth=RecyclerBitmap(size,shadow);
+        dayDepth=RecyclerBitmap(size,dayShadow);
         nebula=RecyclerBitmap(size,gas);
     }
     static int Premultiplied(float opacity,float red,float green,float blue) {

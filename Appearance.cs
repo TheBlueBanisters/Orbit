@@ -131,6 +131,7 @@ sealed partial class Shelf
         ClearIntake();
         if(recyclerNebula!=null) recyclerNebula.Dispose();
         if(recyclerDepth!=null) recyclerDepth.Dispose();
+        if(recyclerDayDepth!=null) recyclerDayDepth.Dispose();
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
