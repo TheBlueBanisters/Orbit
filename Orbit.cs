@@ -13,6 +13,7 @@ using System.Xml.Linq;
 sealed partial class Shelf : Form
 {
     const int W=420,H=236, Header=44, TileW=72,TileH=58;
+    const int OrganizeButtonX=W-131, OrganizeButtonWidth=49;
     sealed class Entry {
         public string Path;
         public Point Position;
@@ -33,7 +34,7 @@ sealed partial class Shelf : Form
     Entry selected,hover,held,exporting;
     bool returned;
     Point grab,down,original;
-    bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown;
+    bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown,organizeHover;
     string loadError;
     [StructLayout(LayoutKind.Sequential)]
     struct Edges {
@@ -211,6 +212,9 @@ sealed partial class Shelf : Form
         base.Dispose(disposing);
     }
     Point Logical(Point p) { return new Point((int)(p.X/scale),(int)(p.Y/scale)); }
+    static bool OrganizeHit(Point p) {
+        return p.Y>=0 && p.Y<Header && p.X>=OrganizeButtonX && p.X<OrganizeButtonX+OrganizeButtonWidth;
+    }
     Point Canvas(Point p) { var q=Logical(p); return new Point(q.X,q.Y-Header+scroll); }
     static Point Clamp(Point p) { return new Point(Math.Max(3,Math.Min(W-TileW-3,p.X)), Math.Max(2,p.Y)); }
     Rectangle Box(Entry i) { return new Rectangle(i.Position,new Size(TileW,TileH)); }
@@ -281,16 +285,18 @@ sealed partial class Shelf : Form
             } finally { exporting=null; dragging=false; Invalidate(); }
             return;
         }
-        bool overMenu=Logical(e.Location).Y<Header && Logical(e.Location).X>W-45;
-        bool overSatellite=SatelliteHit(Logical(e.Location));
-        if(overSatellite!=satelliteHover) {
-            satelliteHover=overSatellite;
-            tip.SetToolTip(this,overSatellite?SatelliteHelp():null);
-            Invalidate();
+        var point=Logical(e.Location);
+        bool overMenu=point.Y<Header && point.X>W-45;
+        bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
+        var hit=Hit(e.Location);
+        bool transition=hover!=hit || overMenu!=menuHover;
+        if(!transition && overSatellite==satelliteHover && overOrganize==organizeHover) return;
+        satelliteHover=overSatellite; organizeHover=overOrganize;
+        if(transition) {
+            menuHover=overMenu; StartTransition(); hover=hit;
         }
-        var hit=Hit(e.Location); if(hover==hit && overMenu==menuHover) return;
-        menuHover=overMenu; StartTransition();
-        hover=hit; tip.SetToolTip(this,hit==null?null:hit.Path); Invalidate();
+        tip.SetToolTip(this,overOrganize?"整理桌面图标 · 预留右上角":overSatellite?SatelliteHelp():hit==null?null:hit.Path);
+        Invalidate();
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
@@ -301,12 +307,17 @@ sealed partial class Shelf : Form
         held=null; Capture=false; selected=Hit(e.Location);
         var p=Logical(e.Location);
         if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
-        if(e.Button==MouseButtons.Left && SatelliteHit(p)) CreateSatellite();
+        if(e.Button==MouseButtons.Left && OrganizeHit(p)) { tip.Hide(this); OrganizeIcons(); }
+        else if(e.Button==MouseButtons.Left && SatelliteHit(p)) CreateSatellite();
         else if(e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45) SetDrawer(true);
         else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen) return; SetScroll(scroll-e.Delta/3); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); satelliteHover=false; menuHover=false; StartTransition(); hover=null; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) {
+        base.OnMouseLeave(e);
+        satelliteHover=menuHover=organizeHover=false;
+        StartTransition(); hover=null; tip.SetToolTip(this,null); Invalidate();
+    }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
         base.OnMouseDoubleClick(e); if(drawerOpen) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
         try { if(!Directory.Exists(i.Path) && !File.Exists(i.Path)) { Notify("找不到原位置："+i.Path); return; }

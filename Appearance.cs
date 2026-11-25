@@ -269,6 +269,19 @@ sealed partial class Shelf
             path.Transform(transform); g.FillPath(brush,path);
         }
     }
+    void DrawOrganizeButton(Graphics g,float mid) {
+        var box=new RectangleF(OrganizeButtonX,mid-12,OrganizeButtonWidth-3,24);
+        Color color=organizeHover?Ice:Ink;
+        using(var shape=Rounded(box,7))
+        using(var fill=new SolidBrush(Color.FromArgb(organizeHover?24:12,LineColor))) g.FillPath(fill,shape);
+        using(var mark=new Pen(color,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+            float x=box.Left+7;
+            g.DrawLine(mark,x,mid-4,x+8,mid-4);
+            g.DrawLine(mark,x,mid,x+6,mid);
+            g.DrawLine(mark,x,mid+4,x+4,mid+4);
+        }
+        HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid,false);
+    }
     void DrawContents(Graphics g,float mid,bool drawButton) {
         const float brandHeight=24;
         g.DrawImage(brandMark,new RectangleF(19,mid-brandHeight*brandCenter,brandHeight,brandHeight));
@@ -287,7 +300,8 @@ sealed partial class Shelf
             g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
-        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-92,mid,true);
+        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,OrganizeButtonX-10,mid,true);
+        DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawButton);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
