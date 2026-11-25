@@ -341,7 +341,7 @@ sealed partial class Shelf
 
     sealed class SatelliteFlight : Form
     {
-        const int TravelMs=360,ExpandMs=195,DeployMs=230,CollapseMs=175,ReturnMs=660;
+        const int TravelMs=465,ExpandMs=195,DeployMs=230,CollapseMs=175,ReturnMs=660;
         const float MeteorReach=186;
         readonly SatelliteMotion mode;
         readonly RectangleF start,end;
@@ -370,7 +370,7 @@ sealed partial class Shelf
             Text="Orbit 卫星动效";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
-            padding=mode==SatelliteMotion.Recall?MeteorReach+12:9;
+            padding=mode==SatelliteMotion.Deploy?9:MeteorReach+12;
             ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+2*padding*zoom),
                 (int)Math.Ceiling(Math.Max(start.Height,end.Height)+2*padding*zoom));
             layer=new CapsuleLayer(ClientSize);
@@ -403,14 +403,17 @@ sealed partial class Shelf
             float minWidth=SatelliteLook.CoreOffset*2;
             float w=start.Width/zoom,h=start.Height/zoom;
             float coreScale=1,shellAlpha=1,contentAlpha=1;
-            float returning=0;
+            float travel=0;
+            PointF flightFrom=PointF.Empty,flightTo=PointF.Empty;
             PointF anchor;
             bool done;
             switch(mode) {
                 case SatelliteMotion.Launch:
-                    float fly=Fraction(ms/TravelMs), grow=Smooth(Fraction((ms-TravelMs)/ExpandMs));
-                    anchor=Travel(origin,CoreAnchor(end),fly);
-                    coreScale=Mix(.36f,1,Smooth(fly));
+                    travel=Fraction(ms/TravelMs);
+                    float grow=Smooth(Fraction((ms-TravelMs)/ExpandMs));
+                    flightFrom=origin; flightTo=CoreAnchor(end);
+                    anchor=Travel(flightFrom,flightTo,travel);
+                    coreScale=Mix(.36f,1,Smooth(travel));
                     w=Mix(minWidth,end.Width/zoom,grow);
                     shellAlpha=Smooth(Fraction(grow*3));
                     contentAlpha=Smooth(Fraction((grow-.58f)/.42f));
@@ -418,13 +421,14 @@ sealed partial class Shelf
                     break;
                 case SatelliteMotion.Recall:
                     float collapse=Smooth(Fraction(ms/CollapseMs));
-                    returning=Fraction((ms-CollapseMs)/ReturnMs);
-                    anchor=Travel(CoreAnchor(start),origin,returning);
+                    travel=Fraction((ms-CollapseMs)/ReturnMs);
+                    flightFrom=CoreAnchor(start); flightTo=origin;
+                    anchor=Travel(flightFrom,flightTo,travel);
                     w=Mix(start.Width/zoom,minWidth,collapse);
                     h=Mix(start.Height/zoom,SatelliteLook.Height,collapse);
                     contentAlpha=1-Smooth(Fraction(collapse/.58f));
                     shellAlpha=1-Smooth(Fraction((collapse-.45f)/.55f));
-                    coreScale=Mix(1,.32f,Smooth(returning));
+                    coreScale=Mix(1,.32f,Smooth(travel));
                     done=ms>=CollapseMs+ReturnMs;
                     break;
                 default:
@@ -442,7 +446,7 @@ sealed partial class Shelf
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
             SatelliteLook.PaintShell(g,face,shellAlpha);
-            if(returning>0 && returning<1) PaintMeteor(g,core,anchor,returning);
+            if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
             SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(contentAlpha>0)
@@ -450,27 +454,26 @@ sealed partial class Shelf
             var position=new Point((int)Math.Round(anchor.X-core.X*zoom),(int)Math.Round(anchor.Y-core.Y*zoom));
             if(!layer.Present(Handle,position) || done) Finish();
         }
-        void PaintMeteor(Graphics g,PointF core,PointF anchor,float returning) {
+        void PaintMeteor(Graphics g,PointF core,PointF anchor,PointF from,PointF to,float progress) {
             const int segments=16;
             var points=new PointF[segments+1];
             points[0]=core;
-            var startAnchor=CoreAnchor(start);
-            float oldest=Math.Max(0,returning-.37f),recent=returning;
+            float oldest=Math.Max(0,progress-.37f),recent=progress;
             // Keep the tail on the actual curve, including on long flights across the desktop.
             float limit=MeteorReach*zoom;
             for(int i=0;i<9;i++) {
                 float sample=(oldest+recent)/2;
-                var p=Travel(startAnchor,origin,sample);
+                var p=Travel(from,to,sample);
                 float x=p.X-anchor.X,y=p.Y-anchor.Y;
                 if(x*x+y*y>limit*limit) oldest=sample;
                 else recent=sample;
             }
             float tailStart=recent;
-            var first=Travel(startAnchor,origin,Math.Max(0,returning-.37f));
+            var first=Travel(from,to,Math.Max(0,progress-.37f));
             float sx=first.X-anchor.X,sy=first.Y-anchor.Y;
-            if(sx*sx+sy*sy<=limit*limit) tailStart=Math.Max(0,returning-.37f);
+            if(sx*sx+sy*sy<=limit*limit) tailStart=Math.Max(0,progress-.37f);
             for(int i=1;i<=segments;i++) {
-                var earlier=Travel(startAnchor,origin,Mix(returning,tailStart,i/(float)segments));
+                var earlier=Travel(from,to,Mix(progress,tailStart,i/(float)segments));
                 float x=(earlier.X-anchor.X)/zoom,y=(earlier.Y-anchor.Y)/zoom;
                 points[i]=new PointF(core.X+x,core.Y+y);
             }
@@ -478,7 +481,7 @@ sealed partial class Shelf
             float dx=core.X-tail.X,dy=core.Y-tail.Y;
             float reach=(float)Math.Sqrt(dx*dx+dy*dy);
             if(reach<1) return;
-            float strength=Smooth(Fraction(returning/.09f))*(1-Smooth(Fraction((returning-.88f)/.12f)));
+            float strength=Smooth(Fraction(progress/.09f))*(1-Smooth(Fraction((progress-.88f)/.12f)));
             float nx=-dy/reach,ny=dx/reach;
             PaintStreak(g,points,nx,ny,8,Alpha(tone,.22f*strength));
             PaintStreak(g,points,nx,ny,4.1f,Alpha(tone,.76f*strength));

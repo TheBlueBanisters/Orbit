@@ -10,12 +10,12 @@ sealed partial class Shelf
     {
         public const float Width=310, Height=76, Radius=24, ShadowPad=7;
         public const float Padding=10, CoreRadius=31, TargetRadius=26, TextStart=89, ConfirmWidth=36, ConfirmInset=7;
-        public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=3;
+        public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=1;
         public const string StatusText="任务进行中";
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
-        public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, Glow=.32f;
-        public const double OrbitSeconds=12;
+        public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=2.7f;
+        public const double OrbitSeconds=7;
         public static readonly Color Shell=Color.FromArgb(34,40,47);
         public static readonly Color Edge=Color.FromArgb(58,67,75);
         public static readonly Color Ink=Color.FromArgb(237,241,245);
@@ -24,10 +24,13 @@ sealed partial class Shelf
         public const float MinimumTitleSize=12.5f;
         static readonly string TitleFamily=ChooseFamily("Noto Serif SC Medium","Noto Serif SC","Microsoft YaHei UI");
         static readonly Font StatusFont=new Font(ChooseFamily("Noto Sans SC","Microsoft YaHei UI"),14,FontStyle.Regular,GraphicsUnit.Pixel);
-        static readonly Color OrbitInk=Color.FromArgb(183,229,246);
         public static readonly Color[] Palette={
             Color.FromArgb(0x8a,0xbb,0xa6),Color.FromArgb(0x9e,0xcb,0xe5),
             Color.FromArgb(0xd5,0xb8,0x8e),Color.FromArgb(0xdc,0x89,0x89),Color.FromArgb(0xc9,0xcd,0xd2)
+        };
+        static readonly Color[] OrbitPalette={
+            Color.FromArgb(197,161,255),Color.FromArgb(110,243,193),Color.FromArgb(108,221,255),
+            Color.FromArgb(255,190,114),Color.FromArgb(255,153,218)
         };
 
         public static float Corner(RectangleF face) { return Math.Min(Radius,Math.Min(face.Width,face.Height)/2); }
@@ -113,10 +116,11 @@ sealed partial class Shelf
             g.TranslateTransform(center.X,center.Y);
             g.ScaleTransform(scale,scale);
             float a=CoreRadius*OrbitReach,b=a*OrbitRatio;
-            double phase=seconds/OrbitSeconds*Math.PI*2-1.93;
-            bool near=Math.Sin(phase)>=0;
+            float phase=(float)((seconds/OrbitSeconds*360+30)%360);
+            int index=Array.IndexOf(Palette,tone);
+            var orbitColor=OrbitPalette[index>=0?index:0];
             // Draw the far orbit before the opaque target, and the near orbit after it.
-            PaintOrbitHalf(g,a,b,phase,false,!near);
+            PaintOrbitHalf(g,a,b,phase,orbitColor,false);
             using(var disc=new SolidBrush(Shell))
                 g.FillEllipse(disc,-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
             float gap=360*GapRatio;
@@ -131,26 +135,53 @@ sealed partial class Shelf
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,initial+drift+gap/2,360-gap);
             }
             using(var centerDot=new SolidBrush(tone)) g.FillEllipse(centerDot,-5,-5,10,10);
-            PaintOrbitHalf(g,a,b,phase,true,near);
+            PaintOrbitHalf(g,a,b,phase,orbitColor,true);
             g.Restore(state);
         }
-        static void PaintOrbitHalf(Graphics g,float a,float b,double phase,bool near,bool particle) {
+        static void PaintOrbitHalf(Graphics g,float a,float b,float phase,Color ink,bool near) {
             var state=g.Save();
             g.RotateTransform(OrbitTilt);
-            using(var ring=new Pen(Alpha(OrbitInk,near?.93f:.45f),near?2.45f:1.65f))
-                g.DrawArc(ring,-a,-b,a*2,b*2,near?0:180,180);
-            if(particle) {
-                float x=a*(float)Math.Cos(phase),y=b*(float)Math.Sin(phase);
-                using(var shape=new GraphicsPath()) {
-                    shape.AddEllipse(x-4.6f,y-4.6f,9.2f,9.2f);
-                    using(var glow=new PathGradientBrush(shape) {
-                        CenterColor=Alpha(OrbitInk,Glow),SurroundColors=new[]{Alpha(OrbitInk,0)}
-                    }) g.FillPath(glow,shape);
+            var ring=new RectangleF(-a,-b,a*2,b*2);
+            float start=near?0:180, depth=near?1:.64f;
+            using(var halo=new Pen(Alpha(ink,.09f*depth),9))
+            using(var glow=new Pen(Alpha(ink,.16f*depth),5.3f))
+            using(var band=new Pen(Alpha(ink,.79f*depth),OrbitWidth)) {
+                g.DrawArc(halo,ring,start,180);
+                g.DrawArc(glow,ring,start,180);
+                g.DrawArc(band,ring,start,180);
+            }
+            // The light is a continuous graded sweep. Split only at the depth boundary and angle wrap.
+            for(int turn=-1;turn<=1;turn++) {
+                float tail=phase+turn*360-58, tip=tail+86;
+                float from=Math.Max(tail,start),to=Math.Min(tip,start+180);
+                if(to<=from) continue;
+                var p=EllipsePoint(a,b,tail); var q=EllipsePoint(a,b,tip);
+                var bright=Color.FromArgb((ink.R+255)/2,(ink.G+255)/2,(ink.B+255)/2);
+                using(var tint=new LinearGradientBrush(p,q,Alpha(ink,0),Alpha(ink,0)))
+                using(var shine=new LinearGradientBrush(p,q,Alpha(ink,0),Alpha(ink,0))) {
+                    tint.InterpolationColors=new ColorBlend {
+                        Positions=new[]{0f,.35f,.70f,.85f,1f},
+                        Colors=new[]{Alpha(ink,0),Alpha(ink,.16f*depth),Alpha(ink,.55f*depth),
+                            Alpha(ink,.35f*depth),Alpha(ink,0)}
+                    };
+                    shine.InterpolationColors=new ColorBlend {
+                        Positions=new[]{0f,.34f,.74f,.9f,1f},
+                        Colors=new[]{Alpha(ink,0),Alpha(bright,.27f*depth),Alpha(bright,depth),
+                            Alpha(bright,.5f*depth),Alpha(ink,0)}
+                    };
+                    using(var aura=new Pen(tint,8))
+                    using(var flare=new Pen(shine,OrbitWidth)) {
+                        g.DrawArc(aura,ring,from,to-from);
+                        g.DrawArc(flare,ring,from,to-from);
+                    }
                 }
-                using(var dot=new SolidBrush(Alpha(Color.FromArgb(222,250,255),near?1:.64f)))
-                    g.FillEllipse(dot,x-2.25f,y-2.25f,4.5f,4.5f);
             }
             g.Restore(state);
+        }
+        static PointF EllipsePoint(float a,float b,float degrees) {
+            double angle=degrees*Math.PI/180,c=Math.Cos(angle),s=Math.Sin(angle);
+            double radius=1/Math.Sqrt(c*c/(a*a)+s*s/(b*b));
+            return new PointF((float)(radius*c),(float)(radius*s));
         }
         public static void PaintInfo(Graphics g,RectangleF face,string title,Font titleFont,
             Color tone,float textHeight,float opacity) {
