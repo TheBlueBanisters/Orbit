@@ -10,6 +10,27 @@
 
 using Microsoft::WRL::ComPtr;
 
+extern "C" __declspec(dllexport) HRESULT WINAPI DragEntry(HWND source,const wchar_t* path,DWORD* effect) {
+    *effect=DROPEFFECT_NONE;
+    ComPtr<IShellItem> item;
+    HRESULT hr=SHCreateItemFromParsingName(path,nullptr,IID_PPV_ARGS(&item));
+    if(FAILED(hr)) return hr;
+    ComPtr<IDataObject> data;
+    hr=item->BindToHandler(nullptr,BHID_DataObject,IID_PPV_ARGS(&data));
+    if(FAILED(hr)) return hr;
+    FORMATETC format{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Preferred DropEffect")),nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    medium.tymed=TYMED_HGLOBAL;
+    medium.hGlobal=GlobalAlloc(GMEM_MOVEABLE,sizeof(DWORD));
+    if(!medium.hGlobal) return E_OUTOFMEMORY;
+    auto preferred=static_cast<DWORD*>(GlobalLock(medium.hGlobal));
+    if(!preferred) { ReleaseStgMedium(&medium); return E_OUTOFMEMORY; }
+    *preferred=DROPEFFECT_LINK;
+    GlobalUnlock(medium.hGlobal);
+    if(FAILED(data->SetData(&format,&medium,TRUE))) ReleaseStgMedium(&medium);
+    return SHDoDragDrop(source,data.Get(),nullptr,DROPEFFECT_LINK|DROPEFFECT_COPY,effect);
+}
+
 // Supply one premultiplied, top-down BGRA frame to the desktop compositor.
 extern "C" __declspec(dllexport) BOOL WINAPI PresentSurface(HWND window, int w, int h, const BYTE* pixels, int stride) {
     BITMAPINFO info{};

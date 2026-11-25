@@ -32,7 +32,7 @@ sealed partial class Shelf : Form
     Entry selected,hover,held,exporting;
     bool returned;
     Point grab,down,original;
-    bool moving,dragging,obstructed,autoArrangeConflict;
+    bool dragging,obstructed,autoArrangeConflict;
     string loadError;
     [StructLayout(LayoutKind.Sequential)]
     struct Edges {
@@ -41,6 +41,7 @@ sealed partial class Shelf : Form
     }
     [DllImport("OrbitLayout.dll")] static extern int CheckCorner(Edges panel,Edges work,int mode,out int blocked);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("OrbitLayout.dll",CharSet=CharSet.Unicode)] static extern int DragEntry(IntPtr hwnd,string path,out DragDropEffects effect);
     [DllImport("OrbitLayout.dll")] static extern IntPtr DesktopHost();
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SetParent(IntPtr hwnd,IntPtr parent);
@@ -171,13 +172,20 @@ sealed partial class Shelf : Form
             dragging=e.Effect!=DragDropEffects.None; Invalidate();
         }
     }
+    Point DragPosition(Point client) {
+        var p=Canvas(client); return Clamp(new Point(p.X-grab.X,Math.Min(scroll+H-Header-TileH,p.Y-grab.Y)));
+    }
+    protected override void OnDragOver(DragEventArgs e) {
+        base.OnDragOver(e);
+        if(exporting!=null) { exporting.Position=DragPosition(PointToClient(new Point(e.X,e.Y))); Invalidate(); }
+    }
     protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dragging=false; Invalidate(); }
     protected override void OnDragDrop(DragEventArgs e) {
         base.OnDragDrop(e); dragging=false; Invalidate();
         var files=e.Data.GetData(DataFormats.FileDrop) as string[]; if(files==null) return;
         Point p=Canvas(PointToClient(new Point(e.X,e.Y))); p.Offset(-TileW/2,-18);
         if(exporting!=null) {
-            returned=true; exporting.Position=Clamp(p); if(!Save()) exporting.Position=original;
+            returned=true; exporting.Position=DragPosition(PointToClient(new Point(e.X,e.Y))); if(!Save()) exporting.Position=original;
             return;
         }
         int old=items.Count;
@@ -196,21 +204,22 @@ sealed partial class Shelf : Form
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         if(held!=null) {
-            if(!moving && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
-            if(!ClientRectangle.Contains(e.Location)) {
-                var item=held; held=null; item.Position=original; moving=false; Capture=false;
-                exporting=item; returned=false; Invalidate();
-                try {
-                    var data=new DataObject(DataFormats.FileDrop,new[]{item.Path});
-                    // Explorer makes a shortcut. Other drop targets can explicitly request a copy.
-                    data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Link)));
-                    var effect=DoDragDrop(data,DragDropEffects.Link | DragDropEffects.Copy);
-                    if(effect!=DragDropEffects.None && !returned) RemoveEntry(item);
-                } finally { exporting=null; dragging=false; Invalidate(); }
-                return;
-            }
-            moving=true; var p=Canvas(e.Location);
-            held.Position=Clamp(new Point(p.X-grab.X,Math.Min(scroll+H-Header-TileH,p.Y-grab.Y))); Invalidate(); return;
+            if(Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
+            var item=held;
+            held=null; exporting=item; returned=false; Capture=false;
+            try {
+                DragDropEffects effect;
+                int result=DragEntry(Handle,item.Path,out effect);
+
+                // A cancelled drag may still carry the last negotiated effect.
+                const int DragDropCompleted=0x40100;
+                if(!returned) {
+                    item.Position=original;
+                    if(result<0) Notify("无法拖出，请检查原文件是否仍在原位置。");
+                    else if((result==0 || result==DragDropCompleted) && effect!=DragDropEffects.None) RemoveEntry(item);
+                }
+            } finally { exporting=null; dragging=false; Invalidate(); }
+            return;
         }
         bool overMenu=Logical(e.Location).Y<Header && Logical(e.Location).X>W-45;
         var hit=Hit(e.Location); if(hover==hit && overMenu==menuHover) return;
@@ -219,11 +228,11 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
-        if(!Capture && held!=null) { held.Position=original; held=null; moving=false; Invalidate(); }
+        if(!Capture && held!=null) { held.Position=original; held=null; Invalidate(); }
     }
     protected override void OnMouseUp(MouseEventArgs e) {
-        base.OnMouseUp(e); if(held!=null && moving && !Save()) held.Position=original;
-        held=null; moving=false; Capture=false; selected=Hit(e.Location);
+        base.OnMouseUp(e);
+        held=null; Capture=false; selected=Hit(e.Location);
         var p=Logical(e.Location);
         if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45)) menu.Show(this,e.Location);
     }
@@ -246,4 +255,3 @@ sealed partial class Shelf : Form
         icons[path]=bitmap; return bitmap;
     }
 }
-
