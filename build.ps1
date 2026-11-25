@@ -8,7 +8,7 @@ if (!$vs) { throw 'Install Visual Studio Build Tools with Desktop development wi
 $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
 cmd /d /c "call `"$dev`" -arch=x64 -host_arch=x64 >nul && cl /nologo /EHsc /O2 /MT /LD DesktopLayout.cpp /Fobin\stage\Layout.obj /Febin\stage\OrbitLayout.dll /link gdi32.lib shell32.lib ole32.lib user32.lib uuid.lib"
 if ($LASTEXITCODE) { throw 'Shell integration build failed.' }
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /optimize+ /codepage:65001 /win32icon:Orbit.ico /win32manifest:app.manifest /out:bin\stage\Orbit.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.Linq.dll Orbit.cs Appearance.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /optimize+ /codepage:65001 /resource:assets\Orbit-mark.png,Orbit.Mark /resource:assets\Orbit-wordmark.png,Orbit.Wordmark /win32icon:Orbit.ico /win32manifest:app.manifest /out:bin\stage\Orbit.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.Linq.dll Orbit.cs Appearance.cs Drawer.cs
 if ($LASTEXITCODE) { throw 'Orbit build failed.' }
 $target = Join-Path $PSScriptRoot 'bin\Orbit.exe'
 $running = @(Get-Process -Name Orbit -ErrorAction SilentlyContinue | Where-Object Path -eq $target)
@@ -22,4 +22,3 @@ $link.IconLocation = "$target,0"
 $link.Description = 'Orbit 桌面暂存区'
 $link.Save()
 if ($running.Count) { Start-Process -FilePath $target }
-

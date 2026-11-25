@@ -6,9 +6,20 @@
 #include <limits>
 #include <algorithm>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 #include <commoncontrols.h>
 
 using Microsoft::WRL::ComPtr;
+
+class ShelfDragSource final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDropSource> {
+public:
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape,DWORD keys) override {
+        if(escape || (GetAsyncKeyState(VK_ESCAPE)&0x8001)) return DRAGDROP_S_CANCEL;
+        return (keys&MK_LBUTTON) ? S_OK : DRAGDROP_S_DROP;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+};
 
 extern "C" __declspec(dllexport) HRESULT WINAPI DragEntry(HWND source,const wchar_t* path,DWORD* effect) {
     *effect=DROPEFFECT_NONE;
@@ -28,7 +39,10 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DragEntry(HWND source,const wcha
     *preferred=DROPEFFECT_LINK;
     GlobalUnlock(medium.hGlobal);
     if(FAILED(data->SetData(&format,&medium,TRUE))) ReleaseStgMedium(&medium);
-    return SHDoDragDrop(source,data.Get(),nullptr,DROPEFFECT_LINK|DROPEFFECT_COPY,effect);
+    auto gesture=Microsoft::WRL::Make<ShelfDragSource>();
+    if(!gesture) return E_OUTOFMEMORY;
+    GetAsyncKeyState(VK_ESCAPE);
+    return SHDoDragDrop(source,data.Get(),gesture.Get(),DROPEFFECT_LINK|DROPEFFECT_COPY,effect);
 }
 
 // Supply one premultiplied, top-down BGRA frame to the desktop compositor.

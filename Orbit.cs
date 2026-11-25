@@ -117,7 +117,8 @@ sealed partial class Shelf : Form
         float dpi=GetDpiForWindow(Handle)/96f;
         scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/W,area.Height*.43f/H)));
         int w=(int)Math.Round(W*scale),h=(int)Math.Round(H*scale);
-        var target=new Rectangle(area.Right-w,area.Top,w,h);
+        int gap=(int)Math.Round(12*dpi);
+        var target=new Rectangle(area.Right-gap-w,area.Top+gap,w,h);
         var host=DesktopHost();
         if(host==IntPtr.Zero) return;
         if(GetParent(Handle)!=host) {
@@ -166,7 +167,7 @@ sealed partial class Shelf : Form
             for(int x=6;x<=W-TileW;x+=TileW+6) if(free(new Point(x,y))) return new Point(x,y);
     }
     protected override void OnDragEnter(DragEventArgs e) {
-        base.OnDragEnter(e);
+        base.OnDragEnter(e); SetDrawer(false);
         if(e.Data.GetDataPresent(DataFormats.FileDrop)) {
             e.Effect=(e.AllowedEffect&DragDropEffects.Link)!=0?DragDropEffects.Link:e.AllowedEffect&DragDropEffects.Copy;
             dragging=e.Effect!=DragDropEffects.None; Invalidate();
@@ -196,13 +197,14 @@ sealed partial class Shelf : Form
         if(items.Count>old && !Save()) items.RemoveRange(old,items.Count-old);
     }
     protected override void OnMouseDown(MouseEventArgs e) {
-        base.OnMouseDown(e); selected=Hit(e.Location);
+        base.OnMouseDown(e); if(drawerOpen) return; selected=Hit(e.Location);
         if(e.Button!=MouseButtons.Left || selected==null || e.Clicks>1) return;
         held=selected; down=e.Location; original=held.Position; var p=Canvas(e.Location);
         grab=new Point(p.X-original.X,p.Y-original.Y); Capture=true;
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
+        if(drawerOpen) { UpdateDrawerHover(Logical(e.Location)); return; }
         if(held!=null) {
             if(Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
             var item=held;
@@ -234,12 +236,14 @@ sealed partial class Shelf : Form
         base.OnMouseUp(e);
         held=null; Capture=false; selected=Hit(e.Location);
         var p=Logical(e.Location);
-        if(e.Button==MouseButtons.Right || (e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45)) menu.Show(this,e.Location);
+        if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
+        if(e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45) SetDrawer(true);
+        else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); SetScroll(scroll-e.Delta/3); }
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen) return; SetScroll(scroll-e.Delta/3); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); menuHover=false; StartTransition(); hover=null; Invalidate(); }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-        base.OnMouseDoubleClick(e); var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
+        base.OnMouseDoubleClick(e); if(drawerOpen) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
         try { if(!Directory.Exists(i.Path) && !File.Exists(i.Path)) { Notify("找不到原位置："+i.Path); return; }
             Process.Start(new ProcessStartInfo(i.Path){UseShellExecute=true});
         } catch(Exception ex) { Notify(ex.Message); }
