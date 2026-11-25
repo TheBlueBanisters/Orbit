@@ -10,6 +10,33 @@
 
 using Microsoft::WRL::ComPtr;
 
+// Supply one premultiplied, top-down BGRA frame to the desktop compositor.
+extern "C" __declspec(dllexport) BOOL WINAPI PresentSurface(HWND window, int w, int h, const BYTE* pixels, int stride) {
+    BITMAPINFO info{};
+    info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=w;
+    info.bmiHeader.biHeight=-h;
+    info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;
+    HDC dc=CreateCompatibleDC(nullptr);
+    if(!dc) return FALSE;
+    void* bits=nullptr;
+    HBITMAP image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    BOOL ok=FALSE;
+    if(image) {
+        for(int y=0;y<h;++y) memcpy(static_cast<BYTE*>(bits)+y*w*4,pixels+y*stride,w*4);
+        auto previous=SelectObject(dc,image);
+        POINT origin{};
+        SIZE size{w,h};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+        ok=UpdateLayeredWindow(window,nullptr,nullptr,&size,dc,&origin,0,&blend,ULW_ALPHA);
+        SelectObject(dc,previous);
+        DeleteObject(image);
+    }
+    DeleteDC(dc);
+    return ok;
+}
+
 static BOOL CALLBACK locateView(HWND root, LPARAM result) {
     HWND view=FindWindowExW(root,nullptr,L"SHELLDLL_DefView",nullptr);
     HWND list=view ? FindWindowExW(view,nullptr,L"SysListView32",L"FolderView") : nullptr;
