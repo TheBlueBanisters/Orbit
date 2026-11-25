@@ -13,6 +13,17 @@ sealed partial class Shelf
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
     SatelliteComposer composer;
     bool satelliteHover;
+    int paletteCursor=1;
+
+    Color NextSatelliteTone() {
+        var tones=SatelliteLook.Palette;
+        if(satellites.Count==0) return tones[0];
+        for(int i=0;i<tones.Length;i++) {
+            var tone=tones[(paletteCursor+i)%tones.Length];
+            if(!satellites.Exists(item=>item.Tone==tone)) return tone;
+        }
+        return tones[0];
+    }
 
     static bool SatelliteHit(Point p) {
         return p.Y>=0 && p.Y<Header && p.X>=W-82 && p.X<W-45;
@@ -41,25 +52,27 @@ sealed partial class Shelf
         tip.Hide(this);
         var source=SatelliteOrigin();
         var work=Screen.FromPoint(source).WorkingArea;
-        var draft=new SatelliteComposer(this,work,scale);
+        var draft=new SatelliteComposer(this,work,scale,NextSatelliteTone());
         composer=draft;
         draft.FormClosed+=delegate { if(composer==draft) composer=null; };
-        FlySatellite(SatelliteMotion.Launch,draft.Zoom,draft.Bounds,draft.Bounds,source,null,draft.Open);
+        FlySatellite(SatelliteMotion.Launch,draft.Zoom,draft.Bounds,draft.Bounds,source,draft.Tone,null,draft.Open);
     }
     void PublishSatellite(SatelliteComposer draft,string message) {
         var from=draft.Bounds;
         var work=Screen.FromRectangle(from).WorkingArea;
-        var satellite=new Satellite(this,message,draft.Seconds);
+        var satellite=new Satellite(this,message,draft.Seconds,draft.Tone);
         satellite.Place(work,draft.Zoom,Point.Round(Center(from)));
+        if(satellites.Count>0)
+            paletteCursor=(Array.IndexOf(SatelliteLook.Palette,draft.Tone)+1)%SatelliteLook.Palette.Length;
         satellites.Add(satellite);
         satellite.FormClosed+=delegate { satellites.Remove(satellite); Invalidate(); };
-        FlySatellite(SatelliteMotion.Deploy,draft.Zoom,from,satellite.FaceOnScreen,Point.Empty,satellite,satellite.Show);
+        FlySatellite(SatelliteMotion.Deploy,draft.Zoom,from,satellite.FaceOnScreen,Point.Empty,draft.Tone,satellite,satellite.Show);
         draft.Close();
         Invalidate();
     }
-    void FlySatellite(SatelliteMotion mode,float zoom,RectangleF from,RectangleF to,Point origin,Satellite item,Action finish) {
+    void FlySatellite(SatelliteMotion mode,float zoom,RectangleF from,RectangleF to,Point origin,Color tone,Satellite item,Action finish) {
         if(!SystemInformation.IsMenuAnimationEnabled) { finish(); return; }
-        var flight=new SatelliteFlight(mode,zoom,from,to,origin,item);
+        var flight=new SatelliteFlight(mode,zoom,from,to,origin,tone,item);
         satelliteFlights.Add(flight);
         flight.Start(delegate { satelliteFlights.Remove(flight); finish(); });
     }
@@ -79,49 +92,29 @@ sealed partial class Shelf
 
     sealed class Satellite : Form
     {
-        const int ClicksToDismiss=4,TapWindowMs=750,StatusTransitionMs=230;
+        const int ClicksToDismiss=4,TapWindowMs=750;
         readonly Shelf shelf;
         readonly string message;
         readonly Timer frames=new Timer { Interval=33 };
         readonly Stopwatch orbit=new Stopwatch();
-        readonly Stopwatch tintClock=new Stopwatch();
         readonly Queue<long> taps=new Queue<long>();
-        readonly ContextMenuStrip menu=new ContextMenuStrip();
-        readonly ToolStripMenuItem[] statusItems=new ToolStripMenuItem[5];
         readonly ToolTip anchorHelp=new ToolTip();
         Point down,windowStart;
-        bool pressed,anchorPressed,moved,anchorHover,menuHover,recalling;
+        bool pressed,targetPressed,moved,anchorHover,recalling;
         float zoom=1,textHeight;
         RectangleF face;
         CapsuleLayer layer;
         Bitmap backdrop;
         readonly double startingPhase;
-        ReminderStatus status;
-        Color previousTone=SatelliteLook.Tone(ReminderStatus.Pending);
+        public Color Tone { get; private set; }
 
-        public Satellite(Shelf shelf,string message,double startingPhase) {
+        public Satellite(Shelf shelf,string message,double startingPhase,Color tone) {
             this.shelf=shelf; this.message=message; this.startingPhase=startingPhase;
-            Text="Orbit 游离卫星"; AccessibleName=message;
+            Tone=tone;
+            Text="Orbit 游离卫星"; AccessibleName=message; AccessibleDescription=SatelliteLook.StatusText;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
             TopMost=true; StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             frames.Tick+=delegate { RefreshSurface(); };
-            menu.AccessibleName="提醒操作";
-            var states=new ToolStripMenuItem("任务状态");
-            for(int i=0;i<statusItems.Length;i++) {
-                var value=(ReminderStatus)i;
-                var item=new ToolStripMenuItem(SatelliteLook.Label(value));
-                item.ForeColor=SatelliteLook.Shell;
-                item.Click+=delegate { ChangeStatus(value); };
-                statusItems[i]=item;
-                states.DropDownItems.Add(item);
-            }
-            menu.Items.Add(states);
-            menu.Items.Add(new ToolStripMenuItem("回收卫星",null,delegate { Recall(); }));
-            menu.Opening+=delegate {
-                for(int i=0;i<statusItems.Length;i++) statusItems[i].Checked=(int)status==i;
-                taps.Clear();
-            };
-            menu.Closed+=delegate { menuHover=false; RefreshSurface(); };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
@@ -130,26 +123,7 @@ sealed partial class Shelf
         public RectangleF FaceOnScreen {
             get { return new RectangleF(Left+face.Left*zoom,Top+face.Top*zoom,face.Width*zoom,face.Height*zoom); }
         }
-        public Color CurrentTone {
-            get {
-                var target=SatelliteLook.Tone(status);
-                if(!tintClock.IsRunning) return target;
-                float t=Fraction((float)tintClock.Elapsed.TotalMilliseconds/StatusTransitionMs);
-                if(t>=1) tintClock.Stop();
-                return Tint(previousTone,target,Smooth(t));
-            }
-        }
         public double Seconds { get { return startingPhase+orbit.Elapsed.TotalSeconds; } }
-        void ChangeStatus(ReminderStatus value) {
-            if(status==value || recalling) return;
-            previousTone=CurrentTone;
-            status=value;
-            if(SystemInformation.IsMenuAnimationEnabled && layer.Available) tintClock.Restart();
-            else tintClock.Reset();
-            AccessibleDescription=SatelliteLook.Label(status);
-            AccessibilityNotifyClients(AccessibleEvents.DescriptionChange,-1);
-            RefreshSurface();
-        }
         public void Place(Rectangle work,float scale,Point center) {
             zoom=SatelliteLook.FitZoom(work,scale);
             float width=SatelliteLook.Width;
@@ -157,7 +131,7 @@ sealed partial class Shelf
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
                 textHeight=(float)Math.Ceiling(measure.MeasureString(message,SatelliteLook.TitleFont,
                     new SizeF(SatelliteLook.TextWidth(width),1000),format).Height);
-            float height=Math.Max(SatelliteLook.Height,textHeight+46);
+            float height=Math.Max(SatelliteLook.Height,textHeight+SatelliteLook.LineGap+SatelliteLook.StatusLineHeight+24);
             float pad=SatelliteLook.ShadowPad;
             face=new RectangleF(pad,pad,width,height);
             ClientSize=new Size((int)Math.Ceiling((width+2*pad)*zoom),(int)Math.Ceiling((height+2*pad)*zoom));
@@ -178,19 +152,8 @@ sealed partial class Shelf
             layer=new CapsuleLayer(ClientSize);
             if(layer.Available) {
                 SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|Layered);
-                PrepareBackdrop();
+                backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom);
             } else UseRegion();
-            AccessibleDescription=SatelliteLook.Label(status);
-        }
-        void PrepareBackdrop() {
-            int width=(int)Math.Ceiling(ClientSize.Width/zoom),height=(int)Math.Ceiling(ClientSize.Height/zoom);
-            backdrop=new Bitmap(ClientSize.Width,ClientSize.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            using(var shadow=SoftShadow(width,height,face,SatelliteLook.Radius,3,6,40))
-            using(var g=Graphics.FromImage(backdrop)) {
-                SatelliteLook.Setup(g,zoom);
-                g.DrawImage(shadow,new RectangleF(0,0,width,height));
-                SatelliteLook.PaintShell(g,face,1);
-            }
         }
         void UseRegion() {
             using(var path=Rounded(new RectangleF(face.X*zoom,face.Y*zoom,face.Width*zoom,face.Height*zoom),
@@ -211,8 +174,13 @@ sealed partial class Shelf
         }
         PointF Logical(Point p) { return new PointF(p.X/zoom,p.Y/zoom); }
         bool OverFace(Point p) { return SatelliteLook.Contains(face,Logical(p)); }
-        bool OverMenu(Point p) { return OverFace(p) && SatelliteLook.MenuBox(face).Contains(Logical(p)); }
-        bool OverAnchor(Point p) { return OverFace(p) && p.X/zoom<face.Left+SatelliteLook.TextStart-12; }
+        bool OverCore(Point p,float radius) {
+            var cursor=Logical(p); var center=SatelliteLook.CoreCenter(face);
+            float x=cursor.X-center.X,y=cursor.Y-center.Y;
+            return OverFace(p) && x*x+y*y<=radius*radius;
+        }
+        bool OverAnchor(Point p) { return OverCore(p,SatelliteLook.CoreRadius*SatelliteLook.OrbitReach+3); }
+        bool OverTarget(Point p) { return OverCore(p,SatelliteLook.TargetRadius+2); }
         protected override void WndProc(ref Message m) {
             if(layer!=null && layer.Available) {
                 if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
@@ -226,9 +194,10 @@ sealed partial class Shelf
         }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if(e.Button!=MouseButtons.Left || recalling || !OverFace(e.Location) || OverMenu(e.Location)) return;
+            if(e.Button!=MouseButtons.Left || recalling) return;
+            if(!OverAnchor(e.Location)) { taps.Clear(); return; }
             down=Cursor.Position; windowStart=Location; pressed=true; moved=false;
-            anchorPressed=OverAnchor(e.Location); Capture=true;
+            targetPressed=OverTarget(e.Location); Capture=true;
         }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
@@ -236,32 +205,28 @@ sealed partial class Shelf
                 var delta=(Size)Cursor.Position-(Size)down;
                 if(!moved && Math.Abs(delta.Width)+Math.Abs(delta.Height)<SystemInformation.DragSize.Width) return;
                 moved=true; taps.Clear();
-                if(anchorPressed) MoveAnchor(windowStart+delta);
+                MoveAnchor(windowStart+delta);
                 return;
             }
-            SetHover(OverAnchor(e.Location),OverMenu(e.Location));
+            SetHover(OverAnchor(e.Location));
         }
-        void SetHover(bool anchor,bool more) {
-            if(anchor==anchorHover && more==menuHover) return;
-            anchorHover=anchor; menuHover=more;
-            Cursor=anchor?Cursors.SizeAll:more?Cursors.Hand:Cursors.Default;
-            anchorHelp.SetToolTip(this,anchor?"拖动星核移动卫星":more?"提醒操作":null);
-            RefreshSurface();
+        void SetHover(bool anchor) {
+            if(anchor==anchorHover) return;
+            anchorHover=anchor;
+            Cursor=anchor?Cursors.SizeAll:Cursors.Default;
+            anchorHelp.SetToolTip(this,anchor?"拖动星核移动 · 快速点击同心圆 4 次回收":null);
         }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false,false); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false); }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e);
             if(!Capture) pressed=false;
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
-            if(recalling) return;
-            if(!pressed && (e.Button==MouseButtons.Right && OverFace(e.Location) ||
-                e.Button==MouseButtons.Left && OverMenu(e.Location))) { menu.Show(this,e.Location); return; }
-            if(e.Button!=MouseButtons.Left || !pressed) return;
-            if(moved && anchorPressed) MoveAnchor(windowStart+((Size)Cursor.Position-(Size)down));
+            if(recalling || e.Button!=MouseButtons.Left || !pressed) return;
+            if(moved) MoveAnchor(windowStart+((Size)Cursor.Position-(Size)down));
             pressed=false; Capture=false;
-            if(moved || !OverFace(e.Location)) return;
+            if(moved || !targetPressed || !OverTarget(e.Location)) { taps.Clear(); return; }
             long now=Stopwatch.GetTimestamp();
             while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*TapWindowMs/1000) taps.Dequeue();
             taps.Enqueue(now);
@@ -272,11 +237,11 @@ sealed partial class Shelf
             recalling=true;
             frames.Stop(); anchorHelp.Hide(this);
             var from=FaceOnScreen;
-            shelf.FlySatellite(SatelliteMotion.Recall,zoom,from,from,shelf.SatelliteOrigin(),this,Close);
+            shelf.FlySatellite(SatelliteMotion.Recall,zoom,from,from,shelf.SatelliteOrigin(),Tone,this,Close);
             if(!IsDisposed) Hide();
         }
-        public void PaintContents(Graphics g,RectangleF bounds,Color tone,float opacity,bool hover) {
-            SatelliteLook.PaintInfo(g,bounds,message,status,tone,textHeight,opacity,hover);
+        public void PaintContents(Graphics g,RectangleF bounds,float opacity) {
+            SatelliteLook.PaintInfo(g,bounds,message,Tone,textHeight,opacity);
         }
         public void RefreshSurface() {
             if(!Visible || IsDisposed || recalling) return;
@@ -293,9 +258,8 @@ sealed partial class Shelf
             UseRegion(); Invalidate();
         }
         void PaintReminderContents(Graphics g) {
-            var tone=CurrentTone;
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,Seconds);
-            PaintContents(g,face,tone,1,menuHover);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds);
+            PaintContents(g,face,1);
         }
         protected override void OnPaint(PaintEventArgs e) {
             SatelliteLook.Setup(e.Graphics,zoom);
@@ -304,7 +268,7 @@ sealed partial class Shelf
         }
         protected override void Dispose(bool disposing) {
             if(disposing) {
-                frames.Dispose(); anchorHelp.Dispose(); menu.Dispose();
+                frames.Dispose(); anchorHelp.Dispose();
                 if(layer!=null) layer.Dispose();
                 if(backdrop!=null) backdrop.Dispose();
             }

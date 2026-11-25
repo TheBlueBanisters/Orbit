@@ -17,11 +17,14 @@ sealed partial class Shelf
         readonly Stopwatch orbit=new Stopwatch();
         readonly Timer frames=new Timer { Interval=33 };
         readonly RectangleF face;
+        ComposerUnderlay underlay;
         bool submitting;
         public float Zoom { get; private set; }
+        public Color Tone { get; private set; }
 
-        public SatelliteComposer(Shelf shelf,Rectangle work,float scale) {
+        public SatelliteComposer(Shelf shelf,Rectangle work,float scale,Color tone) {
             Zoom=SatelliteLook.FitZoom(work,scale);
+            Tone=tone;
             Text="创建游离卫星"; AccessibleName=Text;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
@@ -29,17 +32,18 @@ sealed partial class Shelf
             ClientSize=new Size(Px(SatelliteLook.Width),Px(SatelliteLook.Height));
             Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
             face=new RectangleF(.5f/Zoom,.5f/Zoom,(Width-1)/Zoom,(Height-1)/Zoom);
-            using(var path=Rounded(new RectangleF(0,0,Width,Height),SatelliteLook.Radius*Zoom)) Region=new Region(path);
             inputFont=new Font(SatelliteLook.TitleFont.FontFamily,SatelliteLook.TitleSize*Zoom,FontStyle.Regular,GraphicsUnit.Pixel);
             input=new TextBox { BorderStyle=BorderStyle.None,MaxLength=60,Font=inputFont,
                 AccessibleName="提醒内容",BackColor=SatelliteLook.Shell,ForeColor=SatelliteLook.Ink,TabIndex=0 };
-            input.Bounds=new Rectangle(Px(SatelliteLook.TextStart+2),Px(32)-input.PreferredHeight/2,
-                Px(SatelliteLook.TextWidth(face.Width)-4),input.PreferredHeight);
+            float titleTop=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight);
+            input.Bounds=new Rectangle(Px(SatelliteLook.TextStart+2),
+                Px(titleTop+SatelliteLook.TitleLineHeight/2)-input.PreferredHeight/2,
+                Px(face.Width-SatelliteLook.TextStart-SatelliteLook.ConfirmWidth-4),input.PreferredHeight);
             input.HandleCreated+=delegate { SetCue(input.Handle,0x1501,new IntPtr(1),"输入提醒"); };
             input.GotFocus+=delegate { Invalidate(); };
             input.LostFocus+=delegate { Invalidate(); };
-            confirm=new ConfirmButton(Zoom) { Text="确认",AccessibleName="确认提醒",TabIndex=1,Enabled=false };
-            var center=Center(SatelliteLook.MenuBox(face));
+            confirm=new ConfirmButton(Zoom,Tone) { Text="确认",AccessibleName="确认提醒",TabIndex=1,Enabled=false };
+            var center=Center(SatelliteLook.ConfirmBox(face));
             confirm.Bounds=new Rectangle(Px(center.X-14),Px(center.Y-14),Px(28),Px(28));
             hints.SetToolTip(confirm,"确认 · Enter");
             confirm.Click+=delegate {
@@ -53,15 +57,34 @@ sealed partial class Shelf
             };
             Controls.AddRange(new Control[]{input,confirm});
             AcceptButton=confirm;
-            frames.Tick+=delegate { Invalidate(new Rectangle(0,0,Px(SatelliteLook.TextStart-4),Height)); };
+            frames.Tick+=delegate {
+                if(underlay==null) Invalidate(new Rectangle(0,0,Px(SatelliteLook.TextStart-4),Height));
+                else if(!underlay.Present(Seconds)) UseFallback();
+            };
         }
         [DllImport("user32.dll",EntryPoint="SendMessageW",CharSet=CharSet.Unicode)]
         static extern IntPtr SetCue(IntPtr window,int message,IntPtr wParam,string lParam);
         int Px(float value) { return (int)Math.Round(value*Zoom); }
         public double Seconds { get { return orbit.Elapsed.TotalSeconds; } }
         public void Open() {
+            underlay=new ComposerUnderlay(Bounds,face,Zoom,Tone);
+            if(underlay.Present(0)) {
+                underlay.Show();
+                // Native controls cover only interior pixels. The layered shell owns the antialiased edges.
+                var mask=new Region(Rectangle.FromLTRB(Px(SatelliteLook.TextStart-2),Px(12),input.Right+Px(4),Height-Px(12)));
+                mask.Union(confirm.Bounds);
+                Region=mask;
+            } else UseFallback();
             if(SystemInformation.IsMenuAnimationEnabled) { orbit.Start(); frames.Start(); }
             ActiveControl=input; Show(); Activate(); input.Focus();
+        }
+        void UseFallback() {
+            if(underlay!=null) { underlay.Dispose(); underlay=null; }
+            var old=Region;
+            using(var path=Rounded(new RectangleF(0,0,Width,Height),SatelliteLook.Radius*Zoom))
+                Region=new Region(path);
+            if(old!=null) old.Dispose();
+            Invalidate();
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keys) {
             if(keys!=Keys.Escape) return base.ProcessCmdKey(ref msg,keys);
@@ -70,23 +93,74 @@ sealed partial class Shelf
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
             SatelliteLook.Setup(g,Zoom);
-            var tone=SatelliteLook.Tone(ReminderStatus.Pending);
-            SatelliteLook.PaintShell(g,face,1);
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,Seconds);
-            SatelliteLook.PaintStatus(g,SatelliteLook.Label(ReminderStatus.Pending),
-                new PointF(SatelliteLook.TextStart+1,Center(face).Y+1),tone,1);
-            if(input.Focused) using(var line=new Pen(Alpha(tone,.64f),1/Zoom))
-                g.DrawLine(line,SatelliteLook.TextStart+2,47,face.Right-SatelliteLook.MenuWidth-4,47);
+            if(underlay==null) {
+                SatelliteLook.PaintShell(g,face,1);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds);
+            }
+            float underline=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight)+SatelliteLook.TitleLineHeight;
+            SatelliteLook.PaintStatus(g,new PointF(SatelliteLook.TextStart+1,underline+SatelliteLook.LineGap),Tone,1);
+            if(input.Focused) using(var line=new Pen(Alpha(Tone,.48f),1/Zoom))
+                g.DrawLine(line,SatelliteLook.TextStart+2,underline,face.Right-SatelliteLook.ConfirmWidth-4,underline);
         }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
-            if(disposing) { frames.Dispose(); hints.Dispose(); if(inputFont!=null) inputFont.Dispose(); }
+            if(disposing) {
+                frames.Dispose(); hints.Dispose();
+                if(underlay!=null) underlay.Dispose();
+                if(inputFont!=null) inputFont.Dispose();
+            }
+        }
+        sealed class ComposerUnderlay : Form
+        {
+            readonly CapsuleLayer layer;
+            readonly Bitmap backdrop;
+            readonly RectangleF face;
+            readonly float zoom;
+            readonly Color tone;
+
+            public ComposerUnderlay(Rectangle bounds,RectangleF face,float zoom,Color tone) {
+                this.zoom=zoom; this.tone=tone;
+                int pad=(int)Math.Ceiling(SatelliteLook.ShadowPad*zoom);
+                face.Offset(pad/zoom,pad/zoom);
+                this.face=face;
+                FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
+                StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
+                bounds.Inflate(pad,pad);
+                Bounds=bounds;
+                layer=new CapsuleLayer(ClientSize);
+                if(layer.Available) backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom);
+            }
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams {
+                get { var p=base.CreateParams; p.ExStyle|=Layered|0x080000a0; return p; }
+            }
+            protected override void WndProc(ref Message m) {
+                if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
+                base.WndProc(ref m);
+            }
+            public bool Present(double seconds) {
+                if(!layer.Available) return false;
+                var g=layer.Graphics;
+                g.Clear(Color.Transparent); g.ResetTransform();
+                g.DrawImageUnscaled(backdrop,Point.Empty);
+                SatelliteLook.Setup(g,zoom);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,seconds);
+                return layer.Present(Handle,Location);
+            }
+            protected override void Dispose(bool disposing) {
+                if(disposing) {
+                    layer.Dispose();
+                    if(backdrop!=null) backdrop.Dispose();
+                }
+                base.Dispose(disposing);
+            }
         }
         sealed class ConfirmButton : Button
         {
             readonly float zoom;
-            public ConfirmButton(float zoom) {
-                this.zoom=zoom;
+            readonly Color accent;
+            public ConfirmButton(float zoom,Color accent) {
+                this.zoom=zoom; this.accent=accent;
                 FlatStyle=FlatStyle.Flat; BackColor=SatelliteLook.Shell;
                 SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
             }
@@ -95,7 +169,6 @@ sealed partial class Shelf
                 g.Clear(SatelliteLook.Shell);
                 SatelliteLook.Setup(g,zoom);
                 var c=new PointF(Width/(2*zoom),Height/(2*zoom));
-                var accent=SatelliteLook.Tone(ReminderStatus.Pending);
                 var box=Centered(new SizeF(26,26),c);
                 using(var bg=new SolidBrush(Enabled?accent:SatelliteLook.Edge))
                     g.FillEllipse(bg,box);
@@ -145,6 +218,8 @@ sealed partial class Shelf
         readonly Point origin;
         readonly Satellite reminder;
         readonly float zoom;
+        readonly float padding;
+        readonly Color tone;
         readonly Timer frames=new Timer { Interval=10 };
         readonly Stopwatch clock=new Stopwatch();
         readonly CapsuleLayer layer;
@@ -153,13 +228,14 @@ sealed partial class Shelf
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
-        public SatelliteFlight(SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Satellite item) {
-            this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; reminder=item;
+        public SatelliteFlight(SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item) {
+            this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; this.tone=tone; reminder=item;
             Text="Orbit 卫星动效";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
-            ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+18*zoom),
-                (int)Math.Ceiling(Math.Max(start.Height,end.Height)+18*zoom));
+            padding=mode==SatelliteMotion.Recall?104:9;
+            ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+2*padding*zoom),
+                (int)Math.Ceiling(Math.Max(start.Height,end.Height)+2*padding*zoom));
             layer=new CapsuleLayer(ClientSize);
             frames.Tick+=delegate { RenderFrame(); };
         }
@@ -190,6 +266,7 @@ sealed partial class Shelf
             float minWidth=SatelliteLook.CoreOffset*2;
             float w=start.Width/zoom,h=start.Height/zoom;
             float coreScale=1,shellAlpha=1,contentAlpha=1;
+            float returning=0;
             PointF anchor;
             bool done;
             switch(mode) {
@@ -203,13 +280,14 @@ sealed partial class Shelf
                     done=ms>=TravelMs+ExpandMs;
                     break;
                 case SatelliteMotion.Recall:
-                    float collapse=Smooth(Fraction(ms/CollapseMs)), back=Fraction((ms-CollapseMs)/ReturnMs);
-                    anchor=Travel(CoreAnchor(start),origin,back);
+                    float collapse=Smooth(Fraction(ms/CollapseMs));
+                    returning=Fraction((ms-CollapseMs)/ReturnMs);
+                    anchor=Travel(CoreAnchor(start),origin,returning);
                     w=Mix(start.Width/zoom,minWidth,collapse);
                     h=Mix(start.Height/zoom,SatelliteLook.Height,collapse);
                     contentAlpha=1-Smooth(Fraction(collapse/.58f));
                     shellAlpha=1-Smooth(Fraction((collapse-.45f)/.55f));
-                    coreScale=Mix(1,.32f,Smooth(back));
+                    coreScale=Mix(1,.32f,Smooth(returning));
                     done=ms>=CollapseMs+ReturnMs;
                     break;
                 default:
@@ -221,20 +299,51 @@ sealed partial class Shelf
                     done=ms>=DeployMs;
                     break;
             }
-            float pad=9;
-            var face=new RectangleF(pad,(Height/zoom-h)/2,w,h);
+            var face=new RectangleF(padding,(Height/zoom-h)/2,w,h);
             var core=SatelliteLook.CoreCenter(face);
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
-            var tone=reminder==null?SatelliteLook.Tone(ReminderStatus.Pending):reminder.CurrentTone;
             SatelliteLook.PaintShell(g,face,shellAlpha);
+            if(returning>0 && returning<1) PaintMeteor(g,core,anchor,returning);
             SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?0:reminder.Seconds);
-            if(reminder!=null) reminder.PaintContents(g,face,tone,contentAlpha,false);
+            if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(contentAlpha>0)
-                SatelliteLook.PaintInfo(g,face,"输入提醒",ReminderStatus.Pending,tone,25,contentAlpha,false);
+                SatelliteLook.PaintInfo(g,face,"输入提醒",tone,SatelliteLook.TitleLineHeight,contentAlpha);
             var position=new Point((int)Math.Round(anchor.X-core.X*zoom),(int)Math.Round(anchor.Y-core.Y*zoom));
             if(!layer.Present(Handle,position) || done) Finish();
+        }
+        void PaintMeteor(Graphics g,PointF core,PointF anchor,float returning) {
+            const int segments=10;
+            var points=new PointF[segments+1];
+            points[0]=core;
+            for(int i=1;i<=segments;i++) {
+                var earlier=Travel(CoreAnchor(start),origin,Math.Max(0,returning-.018f*i));
+                float x=(earlier.X-anchor.X)/zoom,y=(earlier.Y-anchor.Y)/zoom;
+                float length=(float)Math.Sqrt(x*x+y*y);
+                float cap=length>96?96/length:1;
+                points[i]=new PointF(core.X+x*cap,core.Y+y*cap);
+            }
+            var tail=points[segments];
+            float dx=core.X-tail.X,dy=core.Y-tail.Y;
+            float reach=(float)Math.Sqrt(dx*dx+dy*dy);
+            if(reach<1) return;
+            float strength=Smooth(Fraction(returning/.13f))*(1-Smooth(Fraction((returning-.77f)/.23f)));
+            float nx=-dy/reach,ny=dx/reach;
+            PaintStreak(g,points,nx,ny,5,Alpha(tone,.22f*strength));
+            PaintStreak(g,points,nx,ny,1.9f,Alpha(tone,.86f*strength));
+        }
+        static void PaintStreak(Graphics g,PointF[] spine,float nx,float ny,float width,Color ink) {
+            int last=spine.Length-1;
+            var ribbon=new PointF[spine.Length*2];
+            for(int i=0;i<=last;i++) {
+                float half=width*(1-i/(float)last);
+                var p=spine[i];
+                ribbon[i]=new PointF(p.X+nx*half,p.Y+ny*half);
+                ribbon[ribbon.Length-1-i]=new PointF(p.X-nx*half,p.Y-ny*half);
+            }
+            using(var fade=new LinearGradientBrush(spine[0],spine[last],ink,Alpha(ink,0)))
+                g.FillPolygon(fade,ribbon);
         }
         void Finish() {
             frames.Stop();
