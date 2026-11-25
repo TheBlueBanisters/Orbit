@@ -283,8 +283,10 @@ sealed partial class Shelf
             Text="Orbit 卫星动效";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
-            ClientSize=new Size((int)Math.Ceiling(Math.Max(start.Width,end.Width)+(reminder==null?10:36)*zoom),
-                (int)Math.Ceiling(Math.Max(start.Height,end.Height)+(reminder==null?10:88)*zoom));
+            float width=Math.Max(start.Width,end.Width),height=Math.Max(start.Height,end.Height);
+            float canvasHeight=reminder==null?height+10*zoom:Satellite.OrbitHeight(width/zoom,height/zoom)*zoom;
+            ClientSize=new Size((int)Math.Ceiling(width+(reminder==null?10:36)*zoom),
+                (int)Math.Ceiling(canvasHeight));
             layer=new CapsuleLayer(ClientSize);
             frames.Tick+=delegate { RenderFrame(); };
         }
