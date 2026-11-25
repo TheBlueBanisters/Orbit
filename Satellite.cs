@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 sealed partial class Shelf
@@ -90,7 +92,7 @@ sealed partial class Shelf
     sealed class Satellite : Form
     {
         const int MarginX=18,ClicksToDismiss=4,TapWindowMs=750,BurstMs=340;
-        const float OrbitTilt=-22;
+        const float OrbitTilt=-24, TextFeather=6;
         const float RevolutionMs=4600;
         readonly Shelf shelf;
         readonly string message;
@@ -105,6 +107,8 @@ sealed partial class Shelf
         RectangleF face;
         SizeF textSize;
         CapsuleLayer layer;
+        Bitmap frontRibbon;
+        int[] maskRow;
 
         public Satellite(Shelf shelf,string message) {
             this.shelf=shelf; this.message=message; Text="Orbit 游离卫星"; AccessibleName=message;
@@ -139,14 +143,21 @@ sealed partial class Shelf
                 (int)Math.Ceiling((faceHeight+verticalMargin*2)*zoom));
             int x=center.X-Width/2, y=center.Y-Height/2-(int)(52*zoom);
             Location=ClampLocation(new Point(x,y),work);
-            int stride=(int)Math.Ceiling((faceHeight+2*verticalMargin+5)*zoom);
-            for(int i=0;i<=shelf.satellites.Count*2;i++) {
-                int step=(i+1)/2*(i%2==0?1:-1);
-                var target=ClampLocation(new Point(x,y+step*stride),work);
-                var candidate=FaceOnScreen; candidate.Offset(target.X-Left,target.Y-Top);
-                candidate.Inflate(4*zoom,13*zoom);
-                if(!shelf.satellites.Exists(other=>other.FaceOnScreen.IntersectsWith(candidate))) {
-                    Location=target; break;
+            if(Width<=work.Width && Height<=work.Height) {
+                int gap=(int)Math.Ceiling(5*zoom);
+                var positions=new List<int> { y };
+                foreach(var other in shelf.satellites) {
+                    positions.Add(other.Top-Height-gap);
+                    positions.Add(other.Bottom+gap);
+                }
+                positions.Sort((a,b)=>Math.Abs(a-y).CompareTo(Math.Abs(b-y)));
+                foreach(int top in positions) {
+                    var target=new Point(Math.Max(work.Left,Math.Min(work.Right-Width,x)),
+                        Math.Max(work.Top,Math.Min(work.Bottom-Height,top)));
+                    var candidate=new Rectangle(target,Size);
+                    if(!shelf.satellites.Exists(other=>other.Bounds.IntersectsWith(candidate))) {
+                        Location=target; break;
+                    }
                 }
             }
             layer=new CapsuleLayer(ClientSize);
@@ -155,7 +166,7 @@ sealed partial class Shelf
         }
         public static float OrbitHeight(float width,float height) {
             double angle=OrbitTilt*Math.PI/180;
-            double x=(width/2+11)*Math.Sin(angle),y=(height*.61f+8)*Math.Cos(angle);
+            double x=(width/2+10)*Math.Sin(angle),y=(height*.56f+8)*Math.Cos(angle);
             return (float)(Math.Sqrt(x*x+y*y)*2+14);
         }
         protected override void OnShown(EventArgs e) {
@@ -245,7 +256,7 @@ sealed partial class Shelf
             var g=layer.Graphics;
             g.Clear(Color.Transparent); ConfigureCapsuleGraphics(g,zoom);
             if(burst.IsRunning) DrawBubbles(g);
-            else PaintReminder(g,new CapsuleParts(face),(orbit.ElapsedMilliseconds%RevolutionMs)/RevolutionMs,0);
+            else PaintReminder(g,ClientSize,new CapsuleParts(face),(orbit.ElapsedMilliseconds%RevolutionMs)/RevolutionMs,0);
             if(layer.Present(Handle,Location)) return;
             frames.Stop(); layer.Dispose();
             if(burst.IsRunning) { Close(); return; }
@@ -255,9 +266,9 @@ sealed partial class Shelf
         }
         protected override void OnPaint(PaintEventArgs e) {
             ConfigureCapsuleGraphics(e.Graphics,zoom);
-            PaintReminder(e.Graphics,new CapsuleParts(face),0,0);
+            PaintReminder(e.Graphics,ClientSize,new CapsuleParts(face),0,0);
         }
-        public void PaintReminder(Graphics g,CapsuleParts parts,float phase,float confirm) {
+        public void PaintReminder(Graphics g,Size canvas,CapsuleParts parts,float phase,float confirm) {
             var envelope=parts.Face;
             PaintOrbit(g,envelope,phase,false,1-confirm);
             shelf.PaintCapsule(g,envelope,false,false,zoom);
@@ -273,37 +284,78 @@ sealed partial class Shelf
                 PaintCheck(g,end,Alpha(shelf.CapsuleAccentInk,confirm));
             }
             var text=parts.Middle; text.Inflate(-12,-4);
-            var clip=g.Save();
             if(text.Width>1 && text.Height>1) {
-                float height=Math.Min(text.Height,textSize.Height)+3;
-                var keepTextClear=new RectangleF(text.Left-1,Center(text).Y-height/2,
+                float height=Math.Min(text.Height,textSize.Height)+2;
+                var safeText=new RectangleF(text.Left-1,Center(text).Y-height/2,
                     Math.Min(text.Width,textSize.Width)+2,height);
-                g.SetClip(keepTextClear,CombineMode.Exclude);
+                PaintFrontRibbon(g,canvas,envelope,safeText,phase,1-confirm);
             }
-            PaintOrbit(g,envelope,phase,true,1-confirm);
-            g.Restore(clip);
+            else PaintOrbit(g,envelope,phase,true,1-confirm);
             if(text.Width>1 && text.Height>1)
                 using(var brush=new SolidBrush(shelf.Ink))
                 using(var format=new StringFormat { LineAlignment=StringAlignment.Center })
                     g.DrawString(message,SatelliteFont,brush,text,format);
+        }
+        void PaintFrontRibbon(Graphics g,Size canvas,RectangleF bounds,RectangleF text,float phase,float opacity) {
+            if(opacity<.01f) return;
+            if(frontRibbon==null || frontRibbon.Size!=canvas) {
+                if(frontRibbon!=null) frontRibbon.Dispose();
+                frontRibbon=new Bitmap(canvas.Width,canvas.Height,PixelFormat.Format32bppPArgb);
+            }
+            using(var ribbon=Graphics.FromImage(frontRibbon)) {
+                ribbon.Clear(Color.Transparent);
+                ConfigureCapsuleGraphics(ribbon,zoom);
+                PaintOrbit(ribbon,bounds,phase,true,opacity);
+            }
+            var affected=text;
+            affected.Inflate(TextFeather,TextFeather);
+            var pixels=Rectangle.FromLTRB((int)Math.Floor(affected.Left*zoom),(int)Math.Floor(affected.Top*zoom),
+                (int)Math.Ceiling(affected.Right*zoom),(int)Math.Ceiling(affected.Bottom*zoom));
+            pixels.Intersect(new Rectangle(Point.Empty,canvas));
+            if(pixels.Width>0 && pixels.Height>0) FadeRibbonPixels(pixels,text);
+            var state=g.Save();
+            g.ResetTransform();
+            g.DrawImageUnscaled(frontRibbon,Point.Empty);
+            g.Restore(state);
+        }
+        void FadeRibbonPixels(Rectangle pixels,RectangleF text) {
+            // Fade premultiplied color and alpha together, only in the padded text rectangle.
+            if(maskRow==null || maskRow.Length<pixels.Width) maskRow=new int[pixels.Width];
+            var data=frontRibbon.LockBits(pixels,ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+            try {
+                for(int y=0;y<pixels.Height;y++) {
+                    var row=IntPtr.Add(data.Scan0,y*data.Stride);
+                    Marshal.Copy(row,maskRow,0,pixels.Width);
+                    float py=(pixels.Y+y+.5f)/zoom;
+                    float dy=Math.Max(0,Math.Max(text.Top-py,py-text.Bottom));
+                    for(int x=0;x<pixels.Width;x++) {
+                        int color=maskRow[x];
+                        if(color==0) continue;
+                        float px=(pixels.X+x+.5f)/zoom;
+                        float dx=Math.Max(0,Math.Max(text.Left-px,px-text.Right));
+                        int keep=(int)(256*Smooth(Fraction((float)Math.Sqrt(dx*dx+dy*dy)/TextFeather)));
+                        maskRow[x]=((color>>24&255)*keep>>8)<<24 | ((color>>16&255)*keep>>8)<<16 |
+                            ((color>>8&255)*keep>>8)<<8 | ((color&255)*keep>>8);
+                    }
+                    Marshal.Copy(maskRow,0,row,pixels.Width);
+                }
+            } finally { frontRibbon.UnlockBits(data); }
         }
         void PaintEndCaps(Graphics g,CapsuleParts parts,float opacity) {
             if(opacity<=0) return;
             var state=g.Save();
             using(var outline=Rounded(parts.Face,parts.Face.Height/2)) {
                 g.SetClip(outline,CombineMode.Intersect);
-                var top=Alpha(shelf.ThemeColor(0x678992,0xb4d0d9),.44f*opacity);
-                var bottom=Alpha(shelf.ThemeColor(0x46606c,0x99b8c5),.23f*opacity);
-                using(var fill=new LinearGradientBrush(parts.Left,top,bottom,LinearGradientMode.Vertical)) {
-                    g.FillRectangle(fill,parts.Left);
-                    g.FillRectangle(fill,parts.Right);
-                }
+                var tint=shelf.ThemeColor(0x86a4ac,0x90b7c4);
+                PaintCapTint(g,parts.Left,tint,.34f*opacity,true);
+                PaintCapTint(g,parts.Right,tint,.34f*opacity,false);
                 var seam=shelf.ThemeColor(0x94bec9,0x769eaa);
                 float y=parts.Face.Top, h=parts.Face.Height;
                 using(var shading=new LinearGradientBrush(parts.Left,Alpha(seam,0),Alpha(seam,0),LinearGradientMode.Vertical)) {
                     shading.InterpolationColors=new ColorBlend {
-                        Positions=new[]{0f,.22f,.78f,1f},
-                        Colors=new[]{Alpha(seam,0),Alpha(seam,.46f*opacity),Alpha(seam,.46f*opacity),Alpha(seam,0)}
+                        Positions=new[]{0f,.23f,.50f,.77f,1f},
+                        Colors=new[]{Alpha(seam,0),Alpha(seam,.08f*opacity),Alpha(seam,.24f*opacity),
+                            Alpha(seam,.08f*opacity),Alpha(seam,0)}
                     };
                     using(var line=new Pen(shading,1/zoom)) {
                         g.DrawLine(line,parts.Left.Right,y,parts.Left.Right,y+h);
@@ -313,30 +365,43 @@ sealed partial class Shelf
             }
             g.Restore(state);
         }
+        static void PaintCapTint(Graphics g,RectangleF end,Color tint,float opacity,bool left) {
+            float edge=left?end.Left:end.Right;
+            float join=left?end.Right:end.Left;
+            using(var paint=new LinearGradientBrush(new PointF(edge,end.Top),new PointF(join,end.Top),
+                Alpha(tint,0),Alpha(tint,0))) {
+                paint.InterpolationColors=new ColorBlend {
+                    Positions=new[]{0f,.22f,.61f,.87f,1f},
+                    Colors=new[]{Alpha(tint,opacity),Alpha(tint,opacity*.95f),Alpha(tint,opacity*.56f),
+                        Alpha(tint,opacity*.12f),Alpha(tint,0)}
+                };
+                g.FillRectangle(paint,end);
+            }
+        }
         void PaintOrbit(Graphics g,RectangleF bounds,float phase,bool front,float opacity) {
             if(opacity<.01f) return;
             var state=g.Save();
             var c=Center(bounds);
             g.TranslateTransform(c.X,c.Y); g.RotateTransform(OrbitTilt);
-            float rx=bounds.Width/2+11,ry=bounds.Height*.61f+8;
+            float rx=bounds.Width/2+10,ry=bounds.Height*.56f+8;
             var ring=new RectangleF(-rx,-ry,2*rx,2*ry);
-            var blue=shelf.ThemeColor(0x83c8d9,0x4f91a8);
-            var light=shelf.ThemeColor(0xddfaff,0x176b88);
-            float depth=(front?1:.60f)*opacity;
+            var blue=shelf.ThemeColor(0x8cb9c6,0x44788c);
+            var light=shelf.ThemeColor(0xd9f5fa,0x1b6079);
+            float depth=(front?.90f:.64f)*opacity;
             float start=front?0:180;
-            using(var halo=new Pen(Alpha(blue,.08f*depth),7))
-            using(var glow=new Pen(Alpha(blue,.14f*depth),4.7f))
-            using(var band=new Pen(Alpha(blue,.52f*depth),2.15f))
-            using(var silk=new Pen(Alpha(light,.24f*depth),.85f)) {
-                g.DrawArc(halo,ring,start,180);
-                g.DrawArc(glow,ring,start,180);
-                g.DrawArc(band,ring,start,180);
-                g.DrawArc(silk,ring,start,180);
+            // A continuous thin track under the broader near-side ribbon keeps the two ends joined.
+            if(!front) {
+                using(var band=new Pen(Alpha(blue,.55f*depth),1.7f)) g.DrawEllipse(band,ring);
+            } else {
+                using(var shade=new LinearGradientBrush(new PointF(0,0),new PointF(0,ry+3),
+                    Alpha(blue,0),Alpha(blue,.59f*depth)))
+                using(var band=new Pen(shade,2.7f))
+                    g.DrawArc(band,ring,0,180);
             }
             // Paint the reflection as one curved sweep with a graded tail.
             float head=(phase*360+28)%360;
             for(int turn=-1;turn<=1;turn++) {
-                float end=head+turn*360+13, begin=end-76;
+                float end=head+turn*360+12, begin=end-63;
                 float visibleStart=Math.Max(begin,start), visibleEnd=Math.Min(end,start+180);
                 if(visibleEnd<=visibleStart) continue;
                 var p=OrbitPoint(rx,ry,begin);
@@ -347,8 +412,18 @@ sealed partial class Shelf
                         Colors=new[]{Alpha(light,0),Alpha(light,.20f*depth),Alpha(light,.91f*depth),
                             Alpha(light,.69f*depth),Alpha(light,0)}
                     };
-                    using(var flare=new Pen(tint,2.7f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
-                        g.DrawArc(flare,ring,visibleStart,visibleEnd-visibleStart);
+                    using(var glow=new LinearGradientBrush(p,q,Alpha(blue,0),Alpha(blue,0))) {
+                        glow.InterpolationColors=new ColorBlend {
+                            Positions=new[]{0f,.34f,.77f,.92f,1f},
+                            Colors=new[]{Alpha(blue,0),Alpha(blue,.025f*depth),Alpha(blue,.15f*depth),
+                                Alpha(blue,.08f*depth),Alpha(blue,0)}
+                        };
+                        using(var halo=new Pen(glow,5.5f))
+                        using(var flare=new Pen(tint,front?2.3f:1.65f)) {
+                            g.DrawArc(halo,ring,visibleStart,visibleEnd-visibleStart);
+                            g.DrawArc(flare,ring,visibleStart,visibleEnd-visibleStart);
+                        }
+                    }
                 }
             }
             g.Restore(state);
@@ -371,7 +446,11 @@ sealed partial class Shelf
             }
         }
         protected override void Dispose(bool disposing) {
-            if(disposing) { frames.Dispose(); anchorHelp.Dispose(); if(layer!=null) layer.Dispose(); }
+            if(disposing) {
+                frames.Dispose(); anchorHelp.Dispose();
+                if(layer!=null) layer.Dispose();
+                if(frontRibbon!=null) frontRibbon.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

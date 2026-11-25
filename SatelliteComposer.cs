@@ -341,7 +341,7 @@ sealed partial class Shelf
                 }
             } else {
                 float release=1-Smooth(Fraction((travel-.13f)/.80f));
-                reminder.PaintReminder(g,parts,0,release);
+                reminder.PaintReminder(g,ClientSize,parts,0,release);
             }
             var position=new Point((int)Math.Round(x-Width/2f),(int)Math.Round(y-Height/2f));
             bool shown=layer.Present(Handle,position);
