@@ -3,18 +3,23 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 sealed partial class Shelf
 {
     const int RecycleHoldMs=450, RecyclerCloseMs=175, ShatterMs=410;
     const float DustReach=73;
-    readonly Timer recycleHold=new Timer();
+    const float RecyclerHalfWidth=38, RecyclerHalfHeight=27;
+    readonly Timer recycleHold=new Timer { Interval=20 };
+    readonly Stopwatch heldFor=new Stopwatch();
     readonly Stopwatch recyclerOpening=new Stopwatch(), recyclerClosing=new Stopwatch();
     static readonly InfallParticle[] dust=CreateDust();
-    bool recycleArmed,recycleDragging,recycleHot;
-    Point recyclePointer;
+    bool recycleArmed,shelfDragging,recycleHot;
+    PointF dragPointer;
     Color[] shards;
+    Bitmap recyclerNebula;
     double dustSeconds,previousFrame;
     float recyclePull;
 
@@ -26,6 +31,7 @@ sealed partial class Shelf
     bool RecyclerVisible { get { return recycleArmed || recyclerClosing.IsRunning; } }
 
     void InitializeRecycler() {
+        recyclerNebula=CreateRecyclerNebula();
         recycleHold.Tick+=delegate {
             if(held==null || !Capture || (Control.MouseButtons&MouseButtons.Left)==0) {
                 CancelRecyclePress();
@@ -35,27 +41,31 @@ sealed partial class Shelf
                 CancelRecyclePress();
                 return;
             }
-            if(recycleArmed) return;
-            recycleArmed=true;
-            recyclerOpening.Restart();
-            recyclerClosing.Reset();
-            dustSeconds=previousFrame=0;
-            recyclePull=0;
-            if(satelliteButtonFrames.Enabled) satelliteButtonFrames.Interval=16;
-            recycleHold.Interval=35;
-            tip.Hide(this);
-            tip.SetToolTip(this,null);
-            Invalidate();
+            if(!recycleArmed && heldFor.ElapsedMilliseconds>=RecycleHoldMs) ArmRecycler();
         };
     }
     void StartRecycleHold() {
-        recycleHold.Interval=RecycleHoldMs;
+        heldFor.Restart();
         recycleHold.Start();
+    }
+    void ArmRecycler() {
+        recycleArmed=true;
+        recyclerOpening.Restart();
+        recyclerClosing.Reset();
+        shards=null;
+        dustSeconds=previousFrame=0;
+        recyclePull=0;
+        if(satelliteButtonFrames.Enabled) satelliteButtonFrames.Interval=16;
+        tip.Hide(this);
+        tip.SetToolTip(this,null);
+        Invalidate();
     }
     void EndRecycleGesture() {
         recycleHold.Stop();
+        heldFor.Reset();
+        shelfDragging=recycleHot=false;
         if(!recycleArmed) return;
-        recycleArmed=recycleDragging=recycleHot=false;
+        recycleArmed=false;
         if(satelliteButtonFrames.Enabled) recyclerClosing.Restart();
         else ResetRecyclerMotion();
         Invalidate();
@@ -75,26 +85,22 @@ sealed partial class Shelf
         float dx=point.X-center.X,dy=point.Y-center.Y;
         return (float)Math.Sqrt(dx*dx+dy*dy);
     }
-    bool OverRecycler(Point client) {
-        if(!recycleArmed) return false;
+    bool TrackRecyclerTarget(Point client) {
+        var point=new PointF(client.X/scale,client.Y/scale);
         var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
-        return client.Y<(int)(Header*scale) && RecyclerDistance(new PointF(client.X/scale,client.Y/scale),center)<=20;
+        float x=(point.X-center.X)/RecyclerHalfWidth,y=(point.Y-center.Y)/RecyclerHalfHeight;
+        bool aimingUp=point.Y<Header || point.Y+12<down.Y/scale;
+        recycleHot=(recycleArmed || aimingUp) && x*x+y*y<=1 && PanelFace(composition).Contains(point);
+        if(recycleHot && !recycleArmed) ArmRecycler();
+        return recycleHot;
     }
-    bool MoveRecyclePreview(Point client) {
-        if(!recycleArmed || !ClientRectangle.Contains(client) || WindowFromPoint(PointToScreen(client))!=Handle) return false;
-        recycleDragging=true;
-        recyclePointer=Logical(client);
-        recycleHot=OverRecycler(client);
-        Invalidate();
-        return true;
-    }
-    void DrawRecyclePreview(Graphics g) {
-        if(!recycleDragging || held==null) return;
+    void DrawDraggedIcon(Graphics g) {
+        if(!shelfDragging || held==null) return;
         var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
-        float pull=1-Smooth(Fraction((RecyclerDistance(recyclePointer,center)-9)/44));
-        float size=29*(1-pull);
+        float pull=recycleHot?1-Smooth(Fraction((RecyclerDistance(dragPointer,center)-5)/14)):0;
+        float size=32*(1-pull);
         if(size<1) return;
-        var position=new PointF(Mix(recyclePointer.X,center.X,.56f*pull),Mix(recyclePointer.Y,center.Y,.56f*pull));
+        var position=new PointF(Mix(dragPointer.X,center.X,.56f*pull),Mix(dragPointer.Y,center.Y,.56f*pull));
         g.DrawImage(ItemIcon(held.Path),Centered(new SizeF(size,size),position));
     }
     void RecycleEntry(Entry entry) {
@@ -130,6 +136,7 @@ sealed partial class Shelf
         if(recycleArmed) {
             var center=RecyclerCenter(HeaderCenter(composition?ShadowInset:0));
             pull=1-Smooth(Fraction((RecyclerDistance(Logical(PointToClient(Cursor.Position)),center)-15)/52));
+            if(recycleHot) pull=Math.Max(.74f,pull);
         }
         recyclePull=Mix(recyclePull,pull,Fraction(dt*13));
         dustSeconds+=dt*(1+recyclePull*.86f);
@@ -147,54 +154,79 @@ sealed partial class Shelf
         var shine=ThemeColor(0xdafbf0,0x95ead8);
         var state=g.Save();
         using(var clip=Rounded(PanelFace(composition),8)) g.SetClip(clip,CombineMode.Intersect);
-        PaintGravityGlow(g,center,tint,fade,pull);
+        PaintNebula(g,center,fade,pull);
         if(animate) PaintDust(g,center,tint,shine,fade,pull);
-        PaintEventHorizon(g,center,tint,shine,fade,pull);
         if(shards!=null) PaintShards(g,center,Fraction(closing/ShatterMs));
         g.Restore(state);
     }
-    static void PaintGravityGlow(Graphics g,PointF center,Color tint,float fade,float pull) {
-        using(var halo=new GraphicsPath()) {
-            halo.AddEllipse(center.X-62,center.Y-34,124,77);
-            using(var light=new PathGradientBrush(halo) {
-                CenterPoint=center,CenterColor=Alpha(tint,fade*(.28f+.25f*pull)),SurroundColors=new[]{Alpha(tint,0)}
-            }) g.FillPath(light,halo);
-        }
-    }
-    static void PaintEventHorizon(Graphics g,PointF center,Color tint,Color shine,float fade,float pull) {
-        float radius=Mix(5,13.3f+2.2f*pull,fade);
-        float major=radius+9+5*pull,minor=radius*.46f;
+    void PaintNebula(Graphics g,PointF center,float fade,float pull) {
+        if(fade<=0) return;
+        float radius=Mix(29,62+7*pull,fade);
         var state=g.Save();
         g.TranslateTransform(center.X,center.Y);
-        g.RotateTransform(-20);
-        var disk=new RectangleF(-major,-minor,2*major,2*minor);
-        PaintDiskBand(g,disk,tint,shine,180,.67f*fade,1.35f);
-        var horizon=new RectangleF(-radius,-radius,2*radius,2*radius);
-        using(var shadow=new SolidBrush(Alpha(Color.FromArgb(3,8,11),fade)))
-        using(var rim=new Pen(Alpha(tint,.37f*fade),1.2f))
-        using(var lens=new Pen(Alpha(shine,.76f*fade),1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-            g.FillEllipse(shadow,horizon);
-            g.DrawEllipse(rim,horizon);
-            horizon.Inflate(.85f,.85f);
-            g.DrawArc(lens,horizon,214,83);
+        g.RotateTransform(-18);
+        g.ScaleTransform(1,.71f);
+        g.RotateTransform(26-(float)(dustSeconds*23%360));
+        using(var colors=new ImageAttributes()) {
+            colors.SetColorMatrix(new ColorMatrix {
+                Matrix00=Mix(1,.79f,daylight),Matrix11=Mix(1,.86f,daylight),Matrix22=Mix(1,.92f,daylight),
+                Matrix33=fade*(.88f+.12f*pull)
+            });
+            g.DrawImage(recyclerNebula,new[]{new PointF(-radius,-radius),new PointF(radius,-radius),new PointF(-radius,radius)},
+                new RectangleF(0,0,recyclerNebula.Width,recyclerNebula.Height),GraphicsUnit.Pixel,colors);
         }
-        PaintDiskBand(g,disk,tint,shine,0,fade,1.8f+.55f*pull);
         g.Restore(state);
     }
-    static void PaintDiskBand(Graphics g,RectangleF disk,Color tint,Color shine,float start,float fade,float width) {
-        using(var light=new LinearGradientBrush(disk,Color.Transparent,Color.Transparent,LinearGradientMode.Horizontal))
-        using(var aura=new Pen(Alpha(tint,.20f*fade),width+5.5f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
-        using(var band=new Pen(Alpha(tint,.40f*fade),width+2.1f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-            light.InterpolationColors=new ColorBlend {
-                Positions=new[]{0f,.17f,.47f,.73f,1f},
-                Colors=new[]{Alpha(tint,.61f*fade),Alpha(shine,.96f*fade),Alpha(tint,.59f*fade),
-                    Alpha(shine,.94f*fade),Alpha(tint,.52f*fade)}
-            };
-            using(var line=new Pen(light,width) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-                g.DrawArc(aura,disk,start,180);
-                g.DrawArc(band,disk,start,180);
-                g.DrawArc(line,disk,start,180);
+    // Render the gas once. Uneven ridges in the logarithmic spiral leave a soft, open core.
+    static Bitmap CreateRecyclerNebula() {
+        const int size=256;
+        var map=new int[size*size];
+        for(int y=0;y<size;y++) {
+            for(int x=0;x<size;x++) {
+                float u=(x+.5f)*2/size-1,v=(y+.5f)*2/size-1;
+                float radius=(float)Math.Sqrt(u*u+v*v);
+                if(radius>=1) continue;
+                double angle=Math.Atan2(v,u);
+                float billows=NebulaNoise(u*3.9f+12,v*3.9f+26);
+                float wisps=NebulaNoise(u*8.2f-3,v*8.2f+9);
+                float grain=NebulaNoise(u*23+21,v*23+.8f);
+                double curl=angle-2.75*Math.Log(radius+.16)+.90*(billows-.5)+.28*(wisps-.5);
+                float crest=(float)(.5+.5*Math.Cos(curl*2));
+                float split=(float)(.5+.5*Math.Cos(curl*2+.88));
+                float broad=crest*crest*(.59f+.41f*(float)Math.Cos(curl-.4));
+                float thread=split*split*split*split*(.31f+.69f*wisps);
+                float third=(float)(.5+.5*Math.Cos(curl*3-1.2));
+                float knots=Smooth(Fraction(billows*.78f+wisps*.53f+grain*.21f-.15f));
+                float eye=radius+.036f*(float)Math.Sin(2*angle+.7)+.062f*(billows-.5f);
+                float inner=Smooth(Fraction((eye-.046f)/.20f));
+                float outer=1-Smooth(Fraction((radius-.49f+.17f*(billows-.5f))/.48f));
+                float density=inner*outer*(.11f*knots+(.91f*broad+.66f*thread+.18f*third*third)*(.26f+.74f*knots));
+                float warm=(float)(.5+.5*Math.Cos(angle+.70+radius*3.6+2.4*billows));
+                float energy=Smooth(Fraction(.83f*thread+.71f*broad+.23f*knots))*(1-.21f*radius);
+                int alpha=(int)(255*Fraction(density));
+                int red=(int)(alpha*Mix(25,Mix(148,183,warm),energy)/255);
+                int green=(int)(alpha*Mix(53,Mix(198,248,warm),energy)/255);
+                int blue=(int)(alpha*Mix(81,Mix(249,226,warm),energy)/255);
+                map[y*size+x]=(alpha<<24)|(red<<16)|(green<<8)|blue;
             }
+        }
+        var nebula=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
+        var pixels=nebula.LockBits(new Rectangle(0,0,size,size),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+        try { Marshal.Copy(map,0,pixels.Scan0,map.Length); }
+        finally { nebula.UnlockBits(pixels); }
+        return nebula;
+    }
+    static float NebulaNoise(float x,float y) {
+        int left=(int)Math.Floor(x),top=(int)Math.Floor(y);
+        float sx=Smooth(x-left),sy=Smooth(y-top);
+        return Mix(Mix(NebulaHash(left,top),NebulaHash(left+1,top),sx),
+            Mix(NebulaHash(left,top+1),NebulaHash(left+1,top+1),sx),sy);
+    }
+    static float NebulaHash(int x,int y) {
+        unchecked {
+            uint hash=(uint)x*374761393u+(uint)y*668265263u;
+            hash=(hash^(hash>>13))*1274126177u;
+            return ((hash^(hash>>16))&0xffff)/65535f;
         }
     }
     static InfallParticle[] CreateDust() {

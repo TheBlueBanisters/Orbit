@@ -127,6 +127,7 @@ sealed partial class Shelf
     void DisposeAppearance() {
         ready=false;
         recycleHold.Dispose();
+        if(recyclerNebula!=null) recyclerNebula.Dispose();
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
@@ -324,7 +325,7 @@ sealed partial class Shelf
         var canvas=g.Save(); g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
         g.TranslateTransform(0,Header-scroll);
         foreach(var item in items) {
-            if((recycleDragging && item==held) || (recycleHot && item==exporting)) continue;
+            if((shelfDragging && item==held) || (recycleHot && item==exporting)) continue;
             var r=Box(item); if(r.Bottom<scroll || r.Top>scroll+H-Header) continue;
             if(item==held || item==hover || item==fading) {
                 float alpha=item==held?1:itemAlpha;
@@ -337,7 +338,7 @@ sealed partial class Shelf
             TextLine(g,string.IsNullOrEmpty(name)?item.Path:name,"Microsoft YaHei UI",11.5f,Ink,new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
         }
         g.Restore(canvas);
-        DrawRecyclePreview(g);
+        DrawDraggedIcon(g);
         if(MaxScroll()>0) {
             float view=H-Header-13,extent=view+MaxScroll();
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {
