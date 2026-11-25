@@ -105,6 +105,7 @@ sealed partial class Shelf
         RectangleF face;
         CapsuleLayer layer;
         Bitmap backdrop;
+        Font titleFont;
         readonly double startingPhase;
         public Color Tone { get; private set; }
 
@@ -126,12 +127,17 @@ sealed partial class Shelf
         public double Seconds { get { return startingPhase+orbit.Elapsed.TotalSeconds; } }
         public void Place(Rectangle work,float scale,Point center) {
             zoom=SatelliteLook.FitZoom(work,scale);
-            float width=SatelliteLook.Width;
+            float width;
             using(var measure=Graphics.FromHwnd(IntPtr.Zero))
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
-                textHeight=(float)Math.Ceiling(measure.MeasureString(message,SatelliteLook.TitleFont,
-                    new SizeF(SatelliteLook.TextWidth(width),1000),format).Height);
-            float height=Math.Max(SatelliteLook.Height,textHeight+SatelliteLook.LineGap+SatelliteLook.StatusLineHeight+24);
+            using(var normal=SatelliteLook.MakeTitleFont(SatelliteLook.TitleSize)) {
+                float natural=measure.MeasureString(message,normal).Width+SatelliteLook.TextStart+SatelliteLook.Padding;
+                width=Math.Min(SatelliteLook.Width,Math.Max(194,(float)Math.Ceiling(natural)));
+                float available=SatelliteLook.TextWidth(width);
+                titleFont=SatelliteLook.MakeTitleFont(SatelliteLook.FitTitleSize(measure,message,available,1));
+                textHeight=(float)Math.Ceiling(measure.MeasureString(message,titleFont,new SizeF(available,1000),format).Height);
+            }
+            float height=Math.Max(SatelliteLook.Height,textHeight+SatelliteLook.LineGap+SatelliteLook.StatusLineHeight+14);
             float pad=SatelliteLook.ShadowPad;
             face=new RectangleF(pad,pad,width,height);
             ClientSize=new Size((int)Math.Ceiling((width+2*pad)*zoom),(int)Math.Ceiling((height+2*pad)*zoom));
@@ -174,11 +180,7 @@ sealed partial class Shelf
         }
         PointF Logical(Point p) { return new PointF(p.X/zoom,p.Y/zoom); }
         bool OverFace(Point p) { return SatelliteLook.Contains(face,Logical(p)); }
-        bool OverCore(Point p,float radius) {
-            var cursor=Logical(p); var center=SatelliteLook.CoreCenter(face);
-            float x=cursor.X-center.X,y=cursor.Y-center.Y;
-            return OverFace(p) && x*x+y*y<=radius*radius;
-        }
+        bool OverCore(Point p,float radius) { return SatelliteLook.IsOnCore(face,Logical(p),radius); }
         bool OverAnchor(Point p) { return OverCore(p,SatelliteLook.CoreRadius*SatelliteLook.OrbitReach+3); }
         bool OverTarget(Point p) { return OverCore(p,SatelliteLook.TargetRadius+2); }
         protected override void WndProc(ref Message m) {
@@ -241,7 +243,7 @@ sealed partial class Shelf
             if(!IsDisposed) Hide();
         }
         public void PaintContents(Graphics g,RectangleF bounds,float opacity) {
-            SatelliteLook.PaintInfo(g,bounds,message,Tone,textHeight,opacity);
+            SatelliteLook.PaintInfo(g,bounds,message,titleFont,Tone,textHeight,opacity);
         }
         public void RefreshSurface() {
             if(!Visible || IsDisposed || recalling) return;
@@ -271,6 +273,7 @@ sealed partial class Shelf
                 frames.Dispose(); anchorHelp.Dispose();
                 if(layer!=null) layer.Dispose();
                 if(backdrop!=null) backdrop.Dispose();
+                if(titleFont!=null) titleFont.Dispose();
             }
             base.Dispose(disposing);
         }

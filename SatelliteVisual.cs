@@ -8,9 +8,9 @@ sealed partial class Shelf
 {
     static class SatelliteLook
     {
-        public const float Width=346, Height=90, Radius=28, ShadowPad=9;
-        public const float Padding=16, CoreRadius=33, TargetRadius=27, TextStart=109, ConfirmWidth=42;
-        public const float TitleLineHeight=24, StatusLineHeight=19, LineGap=4;
+        public const float Width=310, Height=76, Radius=24, ShadowPad=7;
+        public const float Padding=10, CoreRadius=31, TargetRadius=26, TextStart=89, ConfirmWidth=36;
+        public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=3;
         public const string StatusText="任务进行中";
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
@@ -21,7 +21,8 @@ sealed partial class Shelf
         public static readonly Color Ink=Color.FromArgb(237,241,245);
         public static readonly Color SoftInk=Color.FromArgb(163,175,185);
         public const float TitleSize=18.5f;
-        public static readonly Font TitleFont=new Font("Microsoft YaHei UI",TitleSize,FontStyle.Regular,GraphicsUnit.Pixel);
+        public const float MinimumTitleSize=12.5f;
+        public const string TitleFamily="Microsoft YaHei UI";
         static readonly Font StatusFont=new Font("Microsoft YaHei UI",14,FontStyle.Regular,GraphicsUnit.Pixel);
         public static readonly Color[] Palette={
             Color.FromArgb(0x8a,0xbb,0xa6),Color.FromArgb(0x9e,0xcb,0xe5),
@@ -37,6 +38,22 @@ sealed partial class Shelf
         public static float TextWidth(float width) { return width-TextStart-Padding; }
         public static float TopOfText(RectangleF face,float titleHeight) {
             return Center(face).Y-(titleHeight+LineGap+StatusLineHeight)/2;
+        }
+        public static Font MakeTitleFont(float size) {
+            return new Font(TitleFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        }
+        public static float FitTitleSize(Graphics g,string text,float width,float scale) {
+            for(float size=TitleSize;size>MinimumTitleSize;size-=.5f) {
+                using(var font=MakeTitleFont(size*scale))
+                using(var layout=new StringFormat(StringFormatFlags.NoWrap))
+                    if(g.MeasureString(text,font,new SizeF(8192,512),layout).Width<=width) return size;
+            }
+            return MinimumTitleSize;
+        }
+        public static bool IsOnCore(RectangleF face,PointF point,float radius) {
+            var center=CoreCenter(face);
+            float x=point.X-center.X,y=point.Y-center.Y;
+            return Contains(face,point) && x*x+y*y<=radius*radius;
         }
         public static float FitZoom(Rectangle work,float zoom) {
             return Math.Min(zoom,Math.Min((work.Width-32f)/Width,(work.Height-32f)/330f));
@@ -70,7 +87,7 @@ sealed partial class Shelf
             using(var high=new Bitmap(size.Width*2,size.Height*2,PixelFormat.Format32bppPArgb)) {
                 using(var g=Graphics.FromImage(high))
                 using(var shadow=SoftShadow((int)Math.Ceiling(size.Width/zoom),(int)Math.Ceiling(size.Height/zoom),
-                    face,Radius,3,6,40)) {
+                    face,Radius,2,4.8f,40)) {
                     Setup(g,zoom*2);
                     g.DrawImage(shadow,new RectangleF(0,0,shadow.Width/2f,shadow.Height/2f));
                     PaintShell(g,face,1);
@@ -127,14 +144,14 @@ sealed partial class Shelf
             }
             g.Restore(state);
         }
-        public static void PaintInfo(Graphics g,RectangleF face,string title,
+        public static void PaintInfo(Graphics g,RectangleF face,string title,Font titleFont,
             Color tone,float textHeight,float opacity) {
             if(opacity<=0 || TextWidth(face.Width)<=8) return;
             float top=TopOfText(face,textHeight);
             float x=face.Left+TextStart;
             using(var brush=new SolidBrush(Alpha(Ink,opacity)))
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
-                g.DrawString(title,TitleFont,brush,new RectangleF(x,top,TextWidth(face.Width),textHeight+1),format);
+                g.DrawString(title,titleFont,brush,new RectangleF(x,top,TextWidth(face.Width),textHeight+1),format);
             PaintStatus(g,new PointF(x+1,top+textHeight+LineGap),tone,opacity);
         }
         public static void PaintStatus(Graphics g,PointF position,Color tone,float opacity) {
