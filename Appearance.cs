@@ -12,16 +12,20 @@ sealed partial class Shelf
 {
     readonly Image wordmark=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Wordmark"));
     bool IsDay { get { return theme=="day"; } }
-    Color PanelColor { get { return IsDay?Color.FromArgb(245,248,250):Color.FromArgb(34,37,42); } }
-    Color Ink { get { return IsDay?Color.FromArgb(30,40,49):Color.FromArgb(239,241,245); } }
-    Color Muted { get { return IsDay?Color.FromArgb(67,81,93):Color.FromArgb(166,172,183); } }
-    Color Ice { get { return IsDay?Color.FromArgb(33,103,126):Color.FromArgb(158,204,239); } }
-    Color LineColor { get { return IsDay?Color.Black:Color.White; } }
+    Color PanelColor { get { return ThemeColor(0x22252a,0xf5f8fa); } }
+    Color Ink { get { return ThemeColor(0xeff1f5,0x1e2831); } }
+    Color Muted { get { return ThemeColor(0xa6acb7,0x43515d); } }
+    Color Ice { get { return ThemeColor(0x9eccef,0x21677e); } }
+    Color LineColor { get { return ThemeColor(0xffffff,0x000000); } }
+    Color WordmarkInk { get { return ThemeColor(0xe1ebf0,0x56616a); } }
 
     const int Layered=0x80000;
     readonly ToolStripMenuItem themeMenu=new ToolStripMenuItem("颜色模式");
     readonly System.Windows.Forms.Timer motion=new System.Windows.Forms.Timer { Interval=16 };
     readonly Stopwatch elapsed=new Stopwatch();
+    readonly System.Windows.Forms.Timer themeMotion=new System.Windows.Forms.Timer { Interval=16 };
+    readonly Stopwatch themeElapsed=new Stopwatch();
+    float daylight,themeStart;
     string theme="night";
     bool composition,queued,menuHover,ready;
     bool? maskVisible;
@@ -32,6 +36,13 @@ sealed partial class Shelf
     [DllImport("OrbitLayout.dll")] static extern bool PresentSurface(IntPtr hwnd,int w,int h,IntPtr pixels,int stride);
 
     void InitializeAppearance() {
+        daylight=IsDay?1:0;
+        themeMotion.Tick+=delegate {
+            float progress=Math.Min(1,themeElapsed.ElapsedMilliseconds/220f);
+            daylight=themeStart+((IsDay?1:0)-themeStart)*progress*progress*(3-2*progress);
+            if(progress>=1) themeMotion.Stop();
+            Invalidate();
+        };
         menu.ShowImageMargin=true;
         menu.Renderer=new ToolStripProfessionalRenderer(new MenuColors(this));
         ApplyMenuColors(menu.Items);
@@ -52,6 +63,17 @@ sealed partial class Shelf
             Invalidate();
         };
         ready=true;
+    }
+    Color ThemeColor(int night,int day) {
+        return Color.FromArgb(Blend((night>>16)&255,(day>>16)&255),
+            Blend((night>>8)&255,(day>>8)&255),Blend(night&255,day&255));
+    }
+    int Blend(int night,int day) { return (int)Math.Round(night+(day-night)*daylight); }
+    void AnimateTheme() {
+        if(!SystemInformation.IsMenuAnimationEnabled) {
+            themeMotion.Stop(); daylight=IsDay?1:0; Invalidate(); return;
+        }
+        themeStart=daylight; themeElapsed.Restart(); themeMotion.Start();
     }
     void AddTheme(string label,string value) {
         var option=new ToolStripMenuItem(label);
@@ -86,7 +108,7 @@ sealed partial class Shelf
     }
     void DisposeAppearance() {
         ready=false;
-        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); if(surface!=null) surface.Dispose();
+        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose(); if(surface!=null) surface.Dispose();
     }
     static GraphicsPath Rounded(RectangleF rect,float radius) {
         var path=new GraphicsPath();
@@ -155,7 +177,7 @@ sealed partial class Shelf
             using(var brush=new SolidBrush(Color.FromArgb(9,0,0,0))) g.FillPath(brush,outline);
         }
         using(var outline=Rounded(face,8))
-        using(var fill=new SolidBrush(Color.FromArgb(composed?(IsDay?230:224):255,PanelColor)))
+        using(var fill=new SolidBrush(Color.FromArgb(composed?Blend(224,230):255,PanelColor)))
         using(var border=new Pen(Color.FromArgb(dragging?170:42,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
@@ -181,11 +203,12 @@ sealed partial class Shelf
         const float wordHeight=16;
         var wordBounds=new RectangleF(49,mid-wordHeight/2,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
         using(var tint=new ImageAttributes()) {
-            if(IsDay) {
+            if(daylight>0) {
                 // Keep the transparent letter contours and replace their ink color.
+                var ink=WordmarkInk;
                 var matrix=new ColorMatrix(new[] {
                     new float[5],new float[5],new float[5],new[]{0f,0f,0f,1f,0f},
-                    new[]{Ink.R/255f,Ink.G/255f,Ink.B/255f,0f,1f}
+                    new[]{ink.R/255f,ink.G/255f,ink.B/255f,0f,1f}
                 });
                 tint.SetColorMatrix(matrix);
             }

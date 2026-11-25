@@ -30,8 +30,8 @@ sealed partial class Shelf
     void ChooseTheme(string value) {
         if(theme==value) return;
         var previous=theme; theme=value;
-        if(!Save()) theme=previous;
-        Invalidate();
+        if(!Save()) { theme=previous; return; }
+        AnimateTheme();
     }
     static Rectangle DrawerAction(int index) {
         if(index<2) return new Rectangle(200+index*100,75,100,25);
@@ -55,23 +55,23 @@ sealed partial class Shelf
         if(action==3) Close();
     }
     void DrawDrawer(Graphics g) {
-        using(var veil=new SolidBrush(Color.FromArgb(IsDay?24:48,8,12,17))) g.FillRectangle(veil,5,Header,W-5,H-Header);
+        using(var veil=new SolidBrush(Color.FromArgb(Blend(48,24),8,12,17))) g.FillRectangle(veil,5,Header,W-5,H-Header);
         using(var shadow=Rounded(new RectangleF(188,52,224,130),12))
         using(var shade=new SolidBrush(Color.FromArgb(36,0,0,0))) g.FillPath(shade,shadow);
         using(var outline=Rounded(drawerBounds,10))
-        using(var surfaceBrush=new SolidBrush(IsDay?Color.FromArgb(245,248,250):Color.FromArgb(43,47,53)))
+        using(var surfaceBrush=new SolidBrush(ThemeColor(0x2b2f35,0xf5f8fa)))
         using(var edge=new Pen(Color.FromArgb(42,LineColor),1/scale)) {
             g.FillPath(surfaceBrush,outline); g.DrawPath(edge,outline);
         }
         TextLine(g,"颜色模式","Microsoft YaHei UI",11.5f,Muted,new RectangleF(204,55,160,17),StringAlignment.Near);
         using(var track=Rounded(new RectangleF(200,74,200,27),7))
-        using(var trackBrush=new SolidBrush(IsDay?Color.FromArgb(229,236,240):Color.FromArgb(29,32,37))) g.FillPath(trackBrush,track);
+        using(var trackBrush=new SolidBrush(ThemeColor(0x1d2025,0xe5ecf0))) g.FillPath(trackBrush,track);
         for(int i=0;i<2;i++) {
             Rectangle box=DrawerAction(i); bool active=themes[i]==theme;
             if(active || drawerHover==i) {
                 box.Inflate(-2,-2);
                 using(var pill=Rounded(box,5))
-                using(var fill=new SolidBrush(active?(IsDay?Color.FromArgb(204,226,234):Color.FromArgb(59,77,83)):Color.FromArgb(16,LineColor))) g.FillPath(fill,pill);
+                using(var fill=new SolidBrush(active?ThemeColor(0x3b4d53,0xcce2ea):Color.FromArgb(16,LineColor))) g.FillPath(fill,pill);
             }
             TextLine(g,themeLabels[i],"Microsoft YaHei UI",11,active?Ice:Muted,DrawerAction(i),StringAlignment.Center);
         }
