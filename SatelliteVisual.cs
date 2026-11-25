@@ -15,7 +15,7 @@ sealed partial class Shelf
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
         public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=2.7f;
-        public const double OrbitSeconds=7;
+        public const double OrbitSeconds=9.5;
         public static readonly Color Shell=Color.FromArgb(34,40,47);
         public static readonly Color Edge=Color.FromArgb(58,67,75);
         public static readonly Color Ink=Color.FromArgb(237,241,245);
@@ -32,8 +32,8 @@ sealed partial class Shelf
             Color.FromArgb(138,246,181),Color.FromArgb(155,220,255),Color.FromArgb(255,221,145),
             Color.FromArgb(255,153,164),Color.FromArgb(226,233,241)
         };
-        static readonly float[] SweepStops={0f,.125f,.25f,.375f,.5f,.625f,.75f,.875f,1f};
-        const float SweepHalfAngle=58;
+        const int OrbitDistanceSamples=360, OrbitLightStops=33;
+        static readonly double[] OrbitDistances=MeasureOrbit();
 
         public static float Corner(RectangleF face) { return Math.Min(Radius,Math.Min(face.Width,face.Height)/2); }
         public static float CoreOffset { get { return Padding+CoreRadius+4; } }
@@ -121,12 +121,11 @@ sealed partial class Shelf
             var state=g.Save();
             g.TranslateTransform(center.X,center.Y);
             g.ScaleTransform(scale,scale);
-            float radius=CoreRadius*OrbitReach;
-            float a=radius*Mix(.38f,1,orbitOpen),b=radius*OrbitRatio*Mix(.23f,1,orbitOpen);
-            float phase=(float)((seconds/OrbitSeconds*360+30)%360);
-            var orbitColor=OrbitColor(tone);
-            // Draw the far orbit before the opaque target, and the near orbit after it.
-            if(orbitOpen>.01f) PaintOrbitHalf(g,a,b,phase,orbitColor,false,orbitOpen);
+            if(orbitOpen>.01f) PaintOrbit(g,tone,seconds,orbitOpen);
+            else PaintTarget(g,tone,seconds);
+            g.Restore(state);
+        }
+        static void PaintTarget(Graphics g,Color tone,double seconds) {
             using(var disc=new SolidBrush(Shell))
                 g.FillEllipse(disc,-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
             float gap=360*GapRatio;
@@ -141,54 +140,79 @@ sealed partial class Shelf
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,initial+drift+gap/2,360-gap);
             }
             using(var centerDot=new SolidBrush(tone)) g.FillEllipse(centerDot,-5,-5,10,10);
-            if(orbitOpen>.01f) PaintOrbitHalf(g,a,b,phase,orbitColor,true,orbitOpen);
-            g.Restore(state);
         }
-        static void PaintOrbitHalf(Graphics g,float a,float b,float phase,Color ink,bool near,float openness) {
+        static void PaintOrbit(Graphics g,Color tone,double seconds,float openness) {
+            float radius=CoreRadius*OrbitReach;
+            float a=radius*Mix(.38f,1,openness),b=radius*OrbitRatio*Mix(.23f,1,openness);
+            var ring=new RectangleF(-a,-b,a*2,b*2);
+            float opacity=Smooth(openness),widthScale=Mix(.52f,1,openness);
+            float haloWidth=9.6f*widthScale;
+            var ink=OrbitColor(tone);
+            var shine=Color.FromArgb((ink.R*7+255)/8,(ink.G*7+255)/8,(ink.B*7+255)/8);
+
+            // The projection onto the light direction in ellipse space is cos(angle - phase).
+            // One gradient covers the whole orbit, including both tips and all of the stroke widths.
+            double phase=OrbitAngle(seconds);
+            float x=(float)Math.Cos(phase)/a,y=(float)Math.Sin(phase)/b;
+            float length=(float)Math.Sqrt(x*x+y*y);
+            float extent=1+(haloWidth/2+1)*length;
+            float span=extent/length;
+            var gradientBounds=new RectangleF(-span,-1,2*span,2);
+            float gradientAngle=(float)(Math.Atan2(y,x)*180/Math.PI);
+            var blend=new Blend(OrbitLightStops);
+            for(int i=0;i<OrbitLightStops;i++) {
+                float offset=i/(OrbitLightStops-1f);
+                float light=Smooth(Fraction(.5f+(offset-.5f)*extent));
+                blend.Positions[i]=offset;
+                blend.Factors[i]=light*light;
+            }
+
+            using(var haze=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.012f*opacity),Alpha(ink,.023f*opacity),haloWidth))
+            using(var outer=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.025f*opacity),Alpha(ink,.047f*opacity),7.8f*widthScale))
+            using(var inner=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.048f*opacity),Alpha(ink,.091f*opacity),6*widthScale))
+            using(var glow=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.076f*opacity),Alpha(ink,.116f*opacity),4.3f*widthScale))
+            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.66f*opacity),Alpha(shine,.84f*opacity),OrbitWidth*widthScale)) {
+                var strokes=new[] { haze,outer,inner,glow,band };
+                PaintOrbitHalf(g,ring,180,strokes);
+                PaintTarget(g,tone,seconds);
+                PaintOrbitHalf(g,ring,0,strokes);
+            }
+        }
+        static Pen OrbitPen(RectangleF bounds,float angle,Blend blend,Color unlit,Color lit,float width) {
+            // Rotating a horizontal brush also handles exactly vertical light directions.
+            using(var brush=new LinearGradientBrush(bounds,unlit,lit,LinearGradientMode.Horizontal) { Blend=blend }) {
+                brush.RotateTransform(angle);
+                return new Pen(brush,width);
+            }
+        }
+        static void PaintOrbitHalf(Graphics g,RectangleF ring,float start,Pen[] strokes) {
             var state=g.Save();
             g.RotateTransform(OrbitTilt);
-            var ring=new RectangleF(-a,-b,a*2,b*2);
-            float start=near?0:180;
-            float opacity=Smooth(openness),widthScale=Mix(.52f,1,openness);
-            using(var halo=new Pen(Alpha(ink,.085f*opacity),9*widthScale))
-            using(var glow=new Pen(Alpha(ink,.15f*opacity),5.3f*widthScale))
-            using(var band=new Pen(Alpha(ink,.70f*opacity),OrbitWidth*widthScale)) {
-                g.DrawArc(halo,ring,start,180);
-                g.DrawArc(glow,ring,start,180);
-                g.DrawArc(band,ring,start,180);
-            }
-            // The light is a continuous graded sweep. Split only at the depth boundary and angle wrap.
-            for(int turn=-1;turn<=1;turn++) {
-                float tail=phase+turn*360-SweepHalfAngle, tip=tail+2*SweepHalfAngle;
-                float from=Math.Max(tail,start),to=Math.Min(tip,start+180);
-                if(to<=from) continue;
-                var p=EllipsePoint(a,b,tail); var q=EllipsePoint(a,b,tip);
-                var bright=Color.FromArgb((ink.R*3+255)/4,(ink.G*3+255)/4,(ink.B*3+255)/4);
-                using(var tint=SoftSweep(p,q,ink,.24f*opacity))
-                using(var shine=SoftSweep(p,q,bright,.57f*opacity)) {
-                    using(var aura=new Pen(tint,8*widthScale))
-                    using(var flare=new Pen(shine,OrbitWidth*widthScale)) {
-                        g.DrawArc(aura,ring,from,to-from);
-                        g.DrawArc(flare,ring,from,to-from);
-                    }
-                }
-            }
+            foreach(var stroke in strokes) g.DrawArc(stroke,ring,start,180);
             g.Restore(state);
         }
-        static LinearGradientBrush SoftSweep(PointF p,PointF q,Color color,float peak) {
-            var shades=new Color[SweepStops.Length];
-            for(int i=0;i<shades.Length;i++) {
-                double light=Math.Sin(Math.PI*SweepStops[i]);
-                shades[i]=Alpha(color,peak*(float)(light*light));
+        static double[] MeasureOrbit() {
+            var distances=new double[OrbitDistanceSamples+1];
+            double previousX=1,previousY=0;
+            for(int i=1;i<=OrbitDistanceSamples;i++) {
+                double angle=i*2*Math.PI/OrbitDistanceSamples;
+                double x=Math.Cos(angle),y=OrbitRatio*Math.Sin(angle);
+                double dx=x-previousX,dy=y-previousY;
+                distances[i]=distances[i-1]+Math.Sqrt(dx*dx+dy*dy);
+                previousX=x;
+                previousY=y;
             }
-            return new LinearGradientBrush(p,q,color,color) {
-                InterpolationColors=new ColorBlend { Positions=SweepStops,Colors=shades }
-            };
+            return distances;
         }
-        static PointF EllipsePoint(float a,float b,float degrees) {
-            double angle=degrees*Math.PI/180,c=Math.Cos(angle),s=Math.Sin(angle);
-            double radius=1/Math.Sqrt(c*c/(a*a)+s*s/(b*b));
-            return new PointF((float)(radius*c),(float)(radius*s));
+        static double OrbitAngle(double seconds) {
+            // Advance by distance so the light doesn't lurch around the narrow tips of the ellipse.
+            double progress=(seconds/OrbitSeconds+1d/12)%1;
+            double distance=progress*OrbitDistances[OrbitDistanceSamples];
+            int sample=Array.BinarySearch(OrbitDistances,distance);
+            if(sample>=0) return sample*2*Math.PI/OrbitDistanceSamples;
+            int next=~sample,previous=next-1;
+            double fraction=(distance-OrbitDistances[previous])/(OrbitDistances[next]-OrbitDistances[previous]);
+            return (previous+fraction)*2*Math.PI/OrbitDistanceSamples;
         }
         public static void PaintInfo(Graphics g,RectangleF face,string title,Font titleFont,
             Color tone,float textHeight,float opacity) {
