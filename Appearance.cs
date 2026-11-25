@@ -45,7 +45,7 @@ sealed partial class Shelf
         themeMotion.Tick+=delegate {
             float progress=Math.Min(1,themeElapsed.ElapsedMilliseconds/220f);
             daylight=themeStart+((IsDay?1:0)-themeStart)*progress*progress*(3-2*progress);
-            if(progress>=1) themeMotion.Stop();
+            if(progress>=1) { themeMotion.Stop(); RefreshSatellites(); }
             Invalidate();
         };
         menu.ShowImageMargin=true;
@@ -86,7 +86,7 @@ sealed partial class Shelf
     int Blend(int night,int day) { return (int)Math.Round(night+(day-night)*daylight); }
     void AnimateTheme() {
         if(!SystemInformation.IsMenuAnimationEnabled) {
-            themeMotion.Stop(); daylight=IsDay?1:0; Invalidate(); return;
+            themeMotion.Stop(); daylight=IsDay?1:0; RefreshSatellites(); Invalidate(); return;
         }
         themeStart=daylight; themeElapsed.Restart(); themeMotion.Start();
     }
@@ -122,6 +122,7 @@ sealed partial class Shelf
         elapsed.Restart(); motion.Start();
     }
     void DisposeAppearance() {
+        CloseSatellites();
         ready=false;
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
         drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose(); if(surface!=null) surface.Dispose();
@@ -255,7 +256,8 @@ sealed partial class Shelf
             g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
-        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-57,mid,true);
+        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,W-92,mid,true);
+        DrawSatelliteButton(g,mid);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);

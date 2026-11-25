@@ -224,6 +224,12 @@ sealed partial class Shelf : Form
             return;
         }
         bool overMenu=Logical(e.Location).Y<Header && Logical(e.Location).X>W-45;
+        bool overSatellite=SatelliteHit(Logical(e.Location));
+        if(overSatellite!=satelliteHover) {
+            satelliteHover=overSatellite;
+            tip.SetToolTip(this,overSatellite?SatelliteHelp():null);
+            Invalidate();
+        }
         var hit=Hit(e.Location); if(hover==hit && overMenu==menuHover) return;
         menuHover=overMenu; StartTransition();
         hover=hit; tip.SetToolTip(this,hit==null?null:hit.Path); Invalidate();
@@ -237,11 +243,12 @@ sealed partial class Shelf : Form
         held=null; Capture=false; selected=Hit(e.Location);
         var p=Logical(e.Location);
         if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
-        if(e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45) SetDrawer(true);
+        if(e.Button==MouseButtons.Left && SatelliteHit(p)) CreateSatellite();
+        else if(e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45) SetDrawer(true);
         else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen) return; SetScroll(scroll-e.Delta/3); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); menuHover=false; StartTransition(); hover=null; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); satelliteHover=false; menuHover=false; StartTransition(); hover=null; Invalidate(); }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
         base.OnMouseDoubleClick(e); if(drawerOpen) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
         try { if(!Directory.Exists(i.Path) && !File.Exists(i.Path)) { Notify("找不到原位置："+i.Path); return; }
