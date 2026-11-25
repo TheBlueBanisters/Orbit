@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 sealed partial class Shelf
 {
-    const float CapsuleSeam=6;
+    const float CapsuleRail=40;
     const float InputIndent=52;
     Color CapsuleRim { get { return ThemeColor(0x55717a,0xa9c2c9); } }
     Color CapsuleField { get { return ThemeColor(0x1f292f,0xfbfdfe); } }
@@ -19,29 +19,42 @@ sealed partial class Shelf
 
     struct CapsuleParts
     {
-        public readonly RectangleF Left,Middle,Right;
+        public readonly RectangleF Face,Left,Middle,Right;
         public CapsuleParts(RectangleF face) {
-            float r=face.Height/2;
-            Left=new RectangleF(face.Left,face.Top,r,face.Height);
-            Right=new RectangleF(face.Right-r,face.Top,r,face.Height);
-            Middle=RectangleF.FromLTRB(Left.Right+CapsuleSeam,face.Top+4,Right.Left-CapsuleSeam,face.Bottom-4);
+            Face=face;
+            float rail=Math.Min(RailWidth(face.Height),face.Width/2);
+            Left=new RectangleF(face.Left,face.Top,rail,face.Height);
+            Right=new RectangleF(face.Right-rail,face.Top,rail,face.Height);
+            Middle=RectangleF.FromLTRB(Left.Right,face.Top+4,Right.Left,face.Bottom-4);
         }
+        public static float RailWidth(float height) { return Math.Max(CapsuleRail,height/2+6); }
     }
-    static GraphicsPath HalfCircle(RectangleF box,bool left) {
+    static GraphicsPath SeedHalf(RectangleF box,bool left,float tip) {
         var path=new GraphicsPath();
-        var circle=new RectangleF(left?box.Left:box.Right-box.Height,box.Top,box.Height,box.Height);
-        path.AddArc(circle,left?90:270,180);
+        float radius=box.Height/2;
+        var circle=new RectangleF(box.Right-box.Height,box.Top,box.Height,box.Height);
+        double angle=Math.Asin(tip/radius);
+        float degrees=(float)(angle*180/Math.PI);
+        float rise=radius*(1-(float)Math.Cos(angle));
+        float seam=box.Right;
+        path.AddArc(circle,90+degrees,180-2*degrees);
+        if(tip>0) {
+            path.AddBezier(seam-tip,box.Top+rise,seam-tip*.3f,box.Top+rise,
+                seam,box.Top+tip*.45f,seam,box.Top+tip);
+            path.AddLine(seam,box.Top+tip,seam,box.Bottom-tip);
+            path.AddBezier(seam,box.Bottom-tip,seam,box.Bottom-tip*.45f,
+                seam-tip*.3f,box.Bottom-rise,seam-tip,box.Bottom-rise);
+        }
         path.CloseFigure();
+        if(!left) using(var mirror=new Matrix(-1,0,0,1,box.Left+box.Right,0)) path.Transform(mirror);
         return path;
     }
     static Region CapsuleMask(CapsuleParts parts,float zoom) {
-        using(var left=HalfCircle(parts.Left,true))
-        using(var right=HalfCircle(parts.Right,false))
-        using(var middle=Rounded(parts.Middle,11))
+        using(var outline=Rounded(parts.Face,Math.Min(parts.Face.Width,parts.Face.Height)/2))
         using(var resize=new Matrix()) {
             resize.Scale(zoom,zoom);
-            left.AddPath(right,false); left.AddPath(middle,false); left.Transform(resize);
-            return new Region(left);
+            outline.Transform(resize);
+            return new Region(outline);
         }
     }
     static PointF Center(RectangleF box) { return new PointF(box.Left+box.Width/2,box.Top+box.Height/2); }
@@ -52,7 +65,6 @@ sealed partial class Shelf
         return Color.FromArgb((int)Math.Round(Mix(from.R,to.R,t)),(int)Math.Round(Mix(from.G,to.G,t)),(int)Math.Round(Mix(from.B,to.B,t)));
     }
     static Color Alpha(Color color,float opacity) { return Color.FromArgb((int)Math.Round(opacity*255),color); }
-    static GraphicsPath CapsuleMiddle(RectangleF bounds) { return Rounded(bounds,Math.Min(11,bounds.Height/2)); }
     void PaintEntryLabel(Graphics g,RectangleF field,float opacity,float zoom) {
         TextLine(g,"提醒","Microsoft YaHei UI",11.5f,Alpha(Muted,opacity),
             new RectangleF(field.Left+12,field.Top,28,field.Height),StringAlignment.Near);
@@ -60,26 +72,42 @@ sealed partial class Shelf
         using(var divider=new Pen(Alpha(CapsuleRim,.65f*opacity),1/zoom))
             g.DrawLine(divider,x,y-7,x,y+7);
     }
-    void PaintCap(Graphics g,RectangleF box,bool left,float accent,bool focused,float zoom) {
-        var top=Tint(ThemeColor(0x354a51,0xf7fcfd),CapsuleAccent,accent);
-        var bottom=Tint(ThemeColor(0x26383f,0xdbe8ed),CapsuleAccent,accent);
-        using(var shape=HalfCircle(box,left))
-        using(var brush=new LinearGradientBrush(box,top,bottom,LinearGradientMode.Vertical))
-        using(var rim=new Pen(accent>.44f?CapsuleAccent:CapsuleRim,1/zoom)) {
-            g.FillPath(brush,shape);
-            g.DrawPath(rim,shape);
-            if(focused) using(var ink=new Pen(Ice,2)) g.DrawPath(ink,shape);
+    void PaintCapsule(Graphics g,RectangleF face,bool entry,bool focused,float zoom) {
+        var middle=entry?CapsuleField:ThemeColor(0x28353d,0xf3f8fa);
+        var top=Tint(middle,ThemeColor(0x54717b,0xffffff),.33f);
+        var bottom=Tint(middle,ThemeColor(0x152028,0xd3e3e9),.40f);
+        using(var outline=Rounded(face,Math.Min(face.Width,face.Height)/2))
+        using(var brush=new LinearGradientBrush(face,top,bottom,LinearGradientMode.Vertical))
+        using(var rim=new Pen(focused?Alpha(Ice,.86f):CapsuleRim,(focused?1.4f:1)/zoom)) {
+            // The native input sits over this flat center band so its edges blend in.
+            brush.InterpolationColors=new ColorBlend {
+                Positions=new[]{0f,.24f,.76f,1f}, Colors=new[]{top,middle,middle,bottom}
+            };
+            g.FillPath(brush,outline);
+            g.DrawPath(rim,outline);
         }
     }
-    void PaintMiddle(Graphics g,RectangleF box,bool entry,bool focused,float opacity,float zoom) {
-        if(box.Width<=24 || opacity<=0) return;
-        var top=entry?CapsuleField:ThemeColor(0x29353c,0xfdfefe);
-        var bottom=entry?CapsuleField:ThemeColor(0x212c33,0xf2f7f8);
-        using(var shape=CapsuleMiddle(box))
-        using(var brush=new LinearGradientBrush(box,Alpha(top,opacity),Alpha(bottom,opacity),LinearGradientMode.Vertical))
-        using(var rim=new Pen(Alpha(focused?Ice:CapsuleRim,opacity),focused?1.25f:1/zoom)) {
-            g.FillPath(brush,shape); g.DrawPath(rim,shape);
+    void PaintSeed(Graphics g,RectangleF face,float seam,float tint,float zoom) {
+        float span=(face.Width-seam)/2;
+        var left=new RectangleF(face.Left,face.Top,span,face.Height);
+        var right=new RectangleF(face.Right-span,face.Top,span,face.Height);
+        var top=Tint(CapsuleField,CapsuleAccent,tint*.72f);
+        var bottom=Tint(CapsuleField,CapsuleAccent,tint*.52f);
+        float tip=Math.Min(1.7f,seam*.60f);
+        using(var a=SeedHalf(left,true,tip))
+        using(var b=SeedHalf(right,false,tip))
+        using(var fill=new LinearGradientBrush(face,top,bottom,LinearGradientMode.Vertical))
+        using(var rim=new Pen(Tint(CapsuleRim,CapsuleAccent,tint*.38f),1/zoom) { LineJoin=LineJoin.Round }) {
+            g.FillPath(fill,a); g.FillPath(fill,b);
+            g.DrawPath(rim,a); g.DrawPath(rim,b);
         }
+    }
+    void PaintActionDisc(Graphics g,PointF center,float size,float accent,float state,bool focused) {
+        float r=size/2;
+        var bounds=new RectangleF(center.X-r,center.Y-r,size,size);
+        var fill=accent>0?Alpha(CapsuleAccent,accent):Alpha(LineColor,state);
+        using(var brush=new SolidBrush(fill)) g.FillEllipse(brush,bounds);
+        if(focused) using(var edge=new Pen(Ice,1.45f)) g.DrawEllipse(edge,bounds);
     }
     static void PaintCheck(Graphics g,PointF center,Color ink) {
         using(var pen=new Pen(ink,1.55f)) {
@@ -128,8 +156,8 @@ sealed partial class Shelf
             input.GotFocus+=delegate { Invalidate(); };
             input.LostFocus+=delegate { Invalidate(); };
 
-            confirm=new CapButton(this,false) { Text="确认",TabIndex=1,Enabled=false,Bounds=Pixels(parts.Right) };
-            cancel=new CapButton(this,true) { Text="取消",TabIndex=2,Bounds=Pixels(parts.Left) };
+            confirm=new CapButton(this,false) { Text="确认",TabIndex=1,Enabled=false,Bounds=ActionBounds(parts.Right) };
+            cancel=new CapButton(this,true) { Text="取消",TabIndex=2,Bounds=ActionBounds(parts.Left) };
             hints.SetToolTip(confirm,"确认 · Enter");
             hints.SetToolTip(cancel,"取消 · Esc");
             input.TextChanged+=delegate { confirm.Enabled=!string.IsNullOrWhiteSpace(input.Text); };
@@ -148,6 +176,7 @@ sealed partial class Shelf
         Rectangle Pixels(RectangleF box) {
             return Rectangle.FromLTRB(ToPixels(box.Left),ToPixels(box.Top),ToPixels(box.Right),ToPixels(box.Bottom));
         }
+        Rectangle ActionBounds(RectangleF area) { return Pixels(Centered(new SizeF(34,34),Center(area))); }
         RectangleF Cap(bool left) { return left?parts.Left:parts.Right; }
         public RectangleF FaceOnScreen {
             get { return new RectangleF(Left+Zoom,Top+Zoom,Width-2*Zoom,Height-2*Zoom); }
@@ -164,11 +193,10 @@ sealed partial class Shelf
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
             ConfigureCapsuleGraphics(g,Zoom);
-            shelf.PaintMiddle(g,parts.Middle,true,input.Focused,1,Zoom);
+            PaintBody(g);
             shelf.PaintEntryLabel(g,parts.Middle,1,Zoom);
-            shelf.PaintCap(g,parts.Left,true,0,false,Zoom);
-            shelf.PaintCap(g,parts.Right,false,confirm.Enabled?.92f:0,false,Zoom);
         }
+        void PaintBody(Graphics g) { shelf.PaintCapsule(g,parts.Face,true,input.Focused,Zoom); }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) { hints.Dispose(); if(inputFont!=null) inputFont.Dispose(); }
@@ -191,10 +219,11 @@ sealed partial class Shelf
                 var g=e.Graphics;
                 ConfigureCapsuleGraphics(g,editor.Zoom);
                 g.TranslateTransform(-Left/editor.Zoom,-Top/editor.Zoom);
-                var cap=editor.Cap(left);
-                float strength=left?(pressed?.29f:hover?.16f:0):Enabled?(pressed?.76f:1):0;
-                shelf.PaintCap(g,cap,left,strength,Focused,editor.Zoom);
-                var center=Center(cap);
+                editor.PaintBody(g);
+                var center=Center(editor.Cap(left));
+                float strength=!left && Enabled?(pressed?.82f:hover?.94f:1):0;
+                float response=pressed?.16f:hover?.10f:.045f;
+                shelf.PaintActionDisc(g,center,29,strength,response,Focused);
                 if(left) PaintClose(g,center,shelf.Muted);
                 else PaintCheck(g,center,Enabled?shelf.CapsuleAccentInk:shelf.Muted);
             }
@@ -280,27 +309,31 @@ sealed partial class Shelf
             bool launching=reminder==null;
             float ms=(float)clock.Elapsed.TotalMilliseconds;
             float travel=Fraction(ms/(launching?TravelMs:ConfirmMs));
-            float expand=launching?Smooth(Fraction((ms-TravelMs)/OpenMs)):1;
+            float opening=Fraction((ms-TravelMs)/OpenMs);
+            const float JoinPhase=.20f;
+            float expand=launching?Smooth(Fraction((opening-JoinPhase)/(1-JoinPhase))):1;
             float t=Smooth(travel);
             var a=Center(start); var b=Center(end);
             float x=Mix(a.X,b.X,t), y=Mix(a.Y,b.Y,t);
             if(launching) y-=(float)Math.Sin(t*Math.PI)*36*zoom;
 
             float h=launching?Mix(start.Height/zoom,end.Height/zoom,expand):Mix(start.Height,end.Height,t)/zoom;
-            float w=launching?Mix(start.Width/zoom,end.Width/zoom,expand):Mix(start.Width,end.Width,t)/zoom;
+            float seam=(start.Width-start.Height)/zoom*(1-Smooth(Fraction(opening/JoinPhase)));
+            float w=launching?Mix(start.Height/zoom,end.Width/zoom,expand)+seam:Mix(start.Width,end.Width,t)/zoom;
             var face=Centered(new SizeF(w,h),new PointF(Width/(2*zoom),Height/(2*zoom)));
             var parts=new CapsuleParts(face);
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             ConfigureCapsuleGraphics(g,zoom);
-            if(launching) {
-                float strength=Mix(.50f,0,expand);
-                shelf.PaintCap(g,parts.Left,true,strength,false,zoom);
-                shelf.PaintCap(g,parts.Right,false,strength,false,zoom);
+            if(launching && opening<JoinPhase) {
+                shelf.PaintSeed(g,face,seam,1-Fraction(opening/JoinPhase),zoom);
+            } else if(launching) {
                 float showInput=Smooth(Fraction((expand-.34f)/.66f));
-                shelf.PaintMiddle(g,parts.Middle,true,true,showInput,zoom);
+                shelf.PaintCapsule(g,face,true,showInput>.7f,zoom);
                 if(showInput>0) {
                     shelf.PaintEntryLabel(g,parts.Middle,showInput,zoom);
+                    shelf.PaintActionDisc(g,Center(parts.Left),29,0,.045f*showInput,false);
+                    shelf.PaintActionDisc(g,Center(parts.Right),29,0,.045f*showInput,false);
                     PaintClose(g,Center(parts.Left),Alpha(shelf.Muted,showInput));
                     PaintCheck(g,Center(parts.Right),Alpha(shelf.Muted,showInput));
                 }

@@ -130,7 +130,7 @@ sealed partial class Shelf
                 var lines=measure.MeasureString(message,SatelliteFont,middleWidth-24);
                 faceHeight=(int)Math.Ceiling(Math.Max(43,lines.Height+22));
             }
-            float faceWidth=middleWidth+faceHeight+2*CapsuleSeam;
+            float faceWidth=middleWidth+2*CapsuleParts.RailWidth(faceHeight);
             int verticalMargin=(int)Math.Ceiling(faceWidth*.10f+13);
             face=new RectangleF(MarginX,verticalMargin,faceWidth,faceHeight);
             ClientSize=new Size((int)Math.Ceiling((faceWidth+MarginX*2)*zoom),
@@ -174,8 +174,10 @@ sealed partial class Shelf
         }
         bool OverCapsule(Point location) {
             float x=location.X/zoom,y=location.Y/zoom;
-            var parts=new CapsuleParts(face);
-            return parts.Left.Contains(x,y) || parts.Middle.Contains(x,y) || parts.Right.Contains(x,y);
+            float radius=face.Height/2;
+            float dx=x-Math.Max(face.Left+radius,Math.Min(face.Right-radius,x));
+            float dy=y-Center(face).Y;
+            return dx*dx+dy*dy<=radius*radius;
         }
         protected override void WndProc(ref Message m) {
             if(layer!=null && layer.Available) {
@@ -249,16 +251,19 @@ sealed partial class Shelf
             PaintReminder(e.Graphics,new CapsuleParts(face),0,0);
         }
         public void PaintReminder(Graphics g,CapsuleParts parts,float phase,float confirm) {
-            var envelope=RectangleF.FromLTRB(parts.Left.Left,parts.Left.Top,parts.Right.Right,parts.Right.Bottom);
+            var envelope=parts.Face;
             PaintOrbit(g,envelope,phase,false,1-confirm);
-            shelf.PaintCap(g,parts.Left,true,anchorHover?.26f:0,false,zoom);
-            shelf.PaintMiddle(g,parts.Middle,false,false,1,zoom);
-            shelf.PaintCap(g,parts.Right,false,confirm*.94f,false,zoom);
+            shelf.PaintCapsule(g,envelope,false,false,zoom);
             var c=Center(parts.Left);
+            if(anchorHover) shelf.PaintActionDisc(g,c,26,0,.08f,false);
             using(var dots=new SolidBrush(Alpha(anchorHover?shelf.Ice:shelf.Muted,1-.75f*confirm)))
                 for(int col=0;col<2;col++) for(int row=0;row<3;row++)
                     g.FillEllipse(dots,c.X-3+col*4,c.Y-5+row*4,2,2);
-            if(confirm>0) PaintCheck(g,Center(parts.Right),Alpha(shelf.CapsuleAccentInk,confirm));
+            if(confirm>0) {
+                var end=Center(parts.Right);
+                shelf.PaintActionDisc(g,end,26,confirm*.94f,0,false);
+                PaintCheck(g,end,Alpha(shelf.CapsuleAccentInk,confirm));
+            }
             if(parts.Middle.Width>25) {
                 var text=parts.Middle; text.Inflate(-12,-4);
                 using(var brush=new SolidBrush(shelf.Ink))
