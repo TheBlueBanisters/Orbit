@@ -222,11 +222,12 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g,(face.Top+Header)/2f+2);
+            DrawContents(g,HeaderCenter(face.Top));
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
     }
+    static float HeaderCenter(float top) { return (top+Header)/2f+2; }
     static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,float centerY,bool rightAlign) {
         using(var font=new FontFamily(family))
         using(var path=new GraphicsPath())

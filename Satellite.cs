@@ -3,133 +3,194 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Windows.Forms;
 
 sealed partial class Shelf
 {
     const int SatelliteLimit=3;
+    const int SatelliteButtonCenter=W-66;
     readonly List<Satellite> satellites=new List<Satellite>();
+    SatelliteComposer composer;
+    SatelliteFlight satelliteFlight;
     bool satelliteHover;
 
     static bool SatelliteHit(Point p) {
         return p.Y>=0 && p.Y<Header && p.X>=W-82 && p.X<W-45;
     }
-    string SatelliteHelp() { return "游离卫星 · "+satellites.Count+" / "+SatelliteLimit; }
+    string SatelliteHelp() { return "创建游离卫星 · "+satellites.Count+" / "+SatelliteLimit; }
     void DrawSatelliteButton(Graphics g,float mid) {
         if(satelliteHover) {
             using(var shape=Rounded(new RectangleF(W-82,mid-15,31,30),9))
             using(var fill=new SolidBrush(Color.FromArgb(21,LineColor))) g.FillPath(fill,shape);
         }
+        DrawMoonMark(g,new PointF(SatelliteButtonCenter,mid),.86f,satellites.Count==SatelliteLimit?Muted:Ice);
+    }
+    static void DrawMoonMark(Graphics g,PointF center,float size,Color color) {
         var state=g.Save();
-        g.TranslateTransform(W-66,mid); g.RotateTransform(-38);
-        using(var pen=new Pen(satellites.Count==SatelliteLimit?Muted:Ice,1.2f)) {
-            pen.LineJoin=LineJoin.Round; pen.StartCap=pen.EndCap=LineCap.Round;
-            g.DrawRectangle(pen,-3,-3,6,6);
-            g.DrawRectangle(pen,-10,-2,5,4); g.DrawRectangle(pen,5,-2,5,4);
-            g.DrawLine(pen,-5,0,-3,0); g.DrawLine(pen,3,0,5,0);
-            g.DrawLine(pen,0,3,0,6); g.DrawArc(pen,-3,3,6,6,26,128);
+        g.TranslateTransform(center.X,center.Y); g.ScaleTransform(size,size); g.RotateTransform(-31);
+        using(var stroke=new Pen(color,1.4f))
+        using(var moon=new SolidBrush(color)) {
+            stroke.StartCap=stroke.EndCap=LineCap.Round;
+            g.DrawEllipse(stroke,-5.8f,-5.8f,11.6f,11.6f);
+            g.DrawArc(stroke,-11,-4.2f,22,8.4f,9,176);
+            g.DrawArc(stroke,-11,-4.2f,22,8.4f,188,47);
+            g.DrawArc(stroke,-11,-4.2f,22,8.4f,315,23);
+            g.FillEllipse(moon,8.1f,-4.3f,3.8f,3.8f);
         }
         g.Restore(state);
     }
     void CreateSatellite() {
+        if(satelliteFlight!=null) return;
+        if(composer!=null) { composer.Activate(); return; }
         if(satellites.Count>=SatelliteLimit) { Notify("最多同时显示 3 个游离卫星。"); return; }
         tip.Hide(this);
-        string message;
-        using(var dialog=new Form {
-            Text="创建游离卫星", ClientSize=new Size(340,145), AutoScaleMode=AutoScaleMode.Dpi,
-            FormBorderStyle=FormBorderStyle.FixedDialog, MinimizeBox=false, MaximizeBox=false,
-            ShowInTaskbar=false, StartPosition=FormStartPosition.CenterScreen, TopMost=true,
-            BackColor=PanelColor, ForeColor=Ink, Font=new Font("Microsoft YaHei UI",10)
-        }) {
-            var label=new Label { Text="始终显示在屏幕上的提示", AutoSize=true, Location=new Point(16,15) };
-            var input=new TextBox { Location=new Point(16,43), Width=308, MaxLength=60,
-                BackColor=PanelColor, ForeColor=Ink, AccessibleName="提示内容" };
-            var add=new Button { Text="创建", Location=new Point(246,95), Size=new Size(78,32),
-                Enabled=false, DialogResult=DialogResult.OK };
-            var cancel=new Button { Text="取消", Location=new Point(159,95), Size=new Size(78,32),
-                DialogResult=DialogResult.Cancel };
-            input.TextChanged+=delegate { add.Enabled=!string.IsNullOrWhiteSpace(input.Text); };
-            dialog.Controls.AddRange(new Control[]{label,input,add,cancel});
-            dialog.AcceptButton=add; dialog.CancelButton=cancel; dialog.ActiveControl=input;
-            if(dialog.ShowDialog()!=DialogResult.OK) return;
-            message=input.Text.Trim();
-        }
-        var work=Screen.FromPoint(Cursor.Position).WorkingArea;
+        var source=PointToScreen(new Point((int)Math.Round(SatelliteButtonCenter*scale),
+            (int)Math.Round(HeaderCenter(composition?ShadowInset:0)*scale)));
+        var work=Screen.FromPoint(source).WorkingArea;
+        var draft=new SatelliteComposer(this,work,scale);
+        composer=draft;
+        draft.FormClosed+=delegate { if(composer==draft) composer=null; };
+        const int SeedDiameter=28,SeedSeam=4;
+        var seed=Centered(new SizeF((SeedDiameter+SeedSeam)*draft.Zoom,SeedDiameter*draft.Zoom),source);
+        FlySatellite(seed,draft.FaceOnScreen,draft.Zoom,null,draft.Open);
+    }
+    void PublishSatellite(SatelliteComposer draft,string message) {
+        var from=draft.FaceOnScreen;
+        var work=Screen.FromRectangle(draft.Bounds).WorkingArea;
         var satellite=new Satellite(this,message);
-        satellite.Place(work);
+        satellite.Place(work,draft.Zoom,Point.Round(Center(from)));
         satellites.Add(satellite);
         satellite.FormClosed+=delegate { satellites.Remove(satellite); Invalidate(); };
-        satellite.Show(); Invalidate();
+        FlySatellite(from,satellite.FaceOnScreen,draft.Zoom,satellite,satellite.Show);
+        draft.Close();
+        Invalidate();
     }
-    void RefreshSatellites() { foreach(var satellite in satellites) satellite.Invalidate(); }
-    void CloseSatellites() { foreach(var satellite in satellites.ToArray()) satellite.Close(); }
+    void FlySatellite(RectangleF from,RectangleF to,float zoom,Satellite satellite,Action finish) {
+        if(!SystemInformation.IsMenuAnimationEnabled) { finish(); return; }
+        var flight=new SatelliteFlight(this,from,to,zoom,satellite);
+        satelliteFlight=flight;
+        flight.Start(delegate { satelliteFlight=null; finish(); });
+    }
+    static RectangleF Centered(SizeF size,PointF center) {
+        return new RectangleF(center.X-size.Width/2,center.Y-size.Height/2,size.Width,size.Height);
+    }
+    void RefreshSatellites() {
+        if(composer!=null) composer.UpdateColors();
+        foreach(var satellite in satellites) satellite.RefreshSurface();
+    }
+    void CloseSatellites() {
+        if(satelliteFlight!=null) satelliteFlight.Dispose();
+        if(composer!=null) composer.Dispose();
+        foreach(var satellite in satellites.ToArray()) {
+            if(satellite.Visible) satellite.Close();
+            else satellite.Dispose();
+        }
+    }
 
     sealed class Satellite : Form
     {
+        const int MarginX=18,ClicksToDismiss=4,TapWindowMs=750,BurstMs=340;
+        const float RevolutionMs=4600;
         readonly Shelf shelf;
         readonly string message;
         readonly Timer frames=new Timer { Interval=16 };
-        readonly Stopwatch animation=new Stopwatch();
+        readonly Stopwatch orbit=new Stopwatch();
+        readonly Stopwatch burst=new Stopwatch();
         readonly Queue<long> taps=new Queue<long>();
         readonly ToolTip anchorHelp=new ToolTip();
-        const int ParticleMargin=12, AnchorWidth=31, ClicksToDismiss=4, TapWindowMs=750;
         Point down,windowStart;
         bool pressed,anchorPressed,moved,anchorHover;
         float zoom=1;
-        Bitmap burstSurface;
+        RectangleF face;
+        CapsuleLayer layer;
 
         public Satellite(Shelf shelf,string message) {
-            this.shelf=shelf; this.message=message; Text="Orbit 游离卫星";
-            AccessibleName=message;
+            this.shelf=shelf; this.message=message; Text="Orbit 游离卫星"; AccessibleName=message;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
             TopMost=true; StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
-            frames.Tick+=delegate { if(animation.ElapsedMilliseconds>=340) Close(); else PresentBubbles(); };
+            frames.Tick+=delegate {
+                if(burst.ElapsedMilliseconds>=BurstMs) Close();
+                else RefreshSurface();
+            };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
             get { var cp=base.CreateParams; cp.ExStyle|=0x08000080; return cp; }
         }
-        RectangleF Pill {
-            get { return new RectangleF(ParticleMargin,ParticleMargin,Width/zoom-ParticleMargin*2,Height/zoom-ParticleMargin*2); }
+        public RectangleF FaceOnScreen {
+            get { return new RectangleF(Left+face.Left*zoom,Top+face.Top*zoom,face.Width*zoom,face.Height*zoom); }
         }
-        public void Place(Rectangle work) {
-            zoom=shelf.scale;
-            int maxWidth=Math.Min(320,(int)(work.Width/zoom)-ParticleMargin*2-24);
-            using(var font=new Font("Microsoft YaHei UI",13,FontStyle.Regular,GraphicsUnit.Pixel)) {
-                int width=Math.Min(maxWidth,Math.Max(132,TextRenderer.MeasureText(message,font).Width+AnchorWidth+18));
-                int textWidth=width-AnchorWidth-15;
-                var measured=TextRenderer.MeasureText(message,font,new Size(textWidth,int.MaxValue),
-                    TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
-                ClientSize=new Size((int)Math.Ceiling((width+ParticleMargin*2)*zoom),
-                    (int)Math.Ceiling((Math.Max(38,measured.Height+18)+ParticleMargin*2)*zoom));
+        public void Place(Rectangle work,float scale,Point center) {
+            zoom=scale;
+            int maxWidth=Math.Min(268,Math.Max(90,(int)(work.Width/zoom)-128));
+            int middleWidth,faceHeight;
+            using(var measure=Graphics.FromHwnd(IntPtr.Zero)) {
+                float text=measure.MeasureString(message,SatelliteFont).Width;
+                middleWidth=(int)Math.Ceiling(Math.Min(maxWidth,Math.Max(112,text+24)));
+                var lines=measure.MeasureString(message,SatelliteFont,middleWidth-24);
+                faceHeight=(int)Math.Ceiling(Math.Max(43,lines.Height+22));
             }
-            var origin=new Point(work.Left+(int)(16*zoom),work.Top+(int)(12*zoom));
-            var candidate=new Rectangle(origin,Size);
-            for(int i=0;i<shelf.satellites.Count;i++) {
-                var overlap=shelf.satellites.Find(other=>candidate.IntersectsWith(other.Bounds));
-                if(overlap==null) break;
-                candidate.Y=overlap.Bottom+(int)(4*zoom);
+            float faceWidth=middleWidth+faceHeight+2*CapsuleSeam;
+            int verticalMargin=(int)Math.Ceiling(faceWidth*.10f+13);
+            face=new RectangleF(MarginX,verticalMargin,faceWidth,faceHeight);
+            ClientSize=new Size((int)Math.Ceiling((faceWidth+MarginX*2)*zoom),
+                (int)Math.Ceiling((faceHeight+verticalMargin*2)*zoom));
+            int x=center.X-Width/2, y=center.Y-Height/2-(int)(52*zoom);
+            Location=ClampLocation(new Point(x,y),work);
+            int stride=(int)Math.Ceiling((faceHeight+25+faceWidth*.09f)*zoom);
+            for(int i=0;i<=shelf.satellites.Count*2;i++) {
+                int step=(i+1)/2*(i%2==0?1:-1);
+                var target=ClampLocation(new Point(x,y+step*stride),work);
+                var candidate=FaceOnScreen; candidate.Offset(target.X-Left,target.Y-Top);
+                candidate.Inflate(4*zoom,13*zoom);
+                if(!shelf.satellites.Exists(other=>other.FaceOnScreen.IntersectsWith(candidate))) {
+                    Location=target; break;
+                }
             }
-            Location=ClampLocation(candidate.Location);
-            SetShape();
+            layer=new CapsuleLayer(ClientSize);
+            if(layer.Available) SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|Layered);
+            else Region=CapsuleMask(new CapsuleParts(face),zoom);
+        }
+        protected override void OnShown(EventArgs e) {
+            base.OnShown(e);
+            if(layer.Available && SystemInformation.IsMenuAnimationEnabled) {
+                orbit.Start();
+                frames.Start();
+            }
+            RefreshSurface();
         }
         Point ClampLocation(Point position) {
             var monitor=Screen.FromPoint(new Point(position.X+Width/2,position.Y+Height/2)).WorkingArea;
-            return new Point(Math.Max(monitor.Left,Math.Min(monitor.Right-Width,position.X)),
-                Math.Max(monitor.Top,Math.Min(monitor.Bottom-Height,position.Y)));
+            return ClampLocation(position,monitor);
         }
-        void SetShape() {
-            var rect=Pill;
-            rect.X*=zoom; rect.Y*=zoom; rect.Width*=zoom; rect.Height*=zoom;
-            using(var outline=Rounded(rect,Math.Min(rect.Height/2,20*zoom))) {
-                var old=Region; Region=new Region(outline); if(old!=null) old.Dispose();
+        Point ClampLocation(Point position,Rectangle monitor) {
+            // Keep the readable capsule on-screen. Its diffuse halo can reach an edge.
+            int left=(int)Math.Floor(face.Left*zoom), top=(int)Math.Floor(face.Top*zoom);
+            return new Point(Math.Max(monitor.Left-left,Math.Min(monitor.Right-Width+left,position.X)),
+                Math.Max(monitor.Top-top,Math.Min(monitor.Bottom-Height+top,position.Y)));
+        }
+        bool OverAnchor(Point location) {
+            return new CapsuleParts(face).Left.Contains(location.X/zoom,location.Y/zoom);
+        }
+        bool OverCapsule(Point location) {
+            float x=location.X/zoom,y=location.Y/zoom;
+            var parts=new CapsuleParts(face);
+            return parts.Left.Contains(x,y) || parts.Middle.Contains(x,y) || parts.Right.Contains(x,y);
+        }
+        protected override void WndProc(ref Message m) {
+            if(layer!=null && layer.Available) {
+                if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
+                if(m.Msg==0x0084) {
+                    long packed=m.LParam.ToInt64();
+                    var position=new Point((short)(packed&0xffff),(short)((packed>>16)&0xffff));
+                    if(burst.IsRunning || !OverCapsule(PointToClient(position))) { m.Result=new IntPtr(-1); return; }
+                }
             }
+            base.WndProc(ref m);
         }
-        bool OverAnchor(Point location) { return location.X/zoom<Pill.Left+AnchorWidth; }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if(e.Button!=MouseButtons.Left || animation.IsRunning) return;
+            if(e.Button!=MouseButtons.Left || burst.IsRunning || !OverCapsule(e.Location)) return;
             down=Cursor.Position; windowStart=Location; pressed=true; moved=false;
             anchorPressed=OverAnchor(e.Location); Capture=true;
         }
@@ -142,14 +203,16 @@ sealed partial class Shelf
                 if(anchorPressed) Location=ClampLocation(windowStart+delta);
                 return;
             }
-            bool over=OverAnchor(e.Location);
+            SetAnchorHover(OverAnchor(e.Location));
+        }
+        void SetAnchorHover(bool over) {
             if(over==anchorHover) return;
             anchorHover=over; Cursor=over?Cursors.SizeAll:Cursors.Default;
             anchorHelp.SetToolTip(this,over?"拖动锚点移动卫星":null);
-            Invalidate();
+            RefreshSurface();
         }
         protected override void OnMouseLeave(EventArgs e) {
-            base.OnMouseLeave(e); anchorHover=false; Invalidate();
+            base.OnMouseLeave(e); SetAnchorHover(false);
         }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e); if(!Capture) pressed=false;
@@ -159,70 +222,118 @@ sealed partial class Shelf
             if(e.Button!=MouseButtons.Left || !pressed) return;
             if(moved && anchorPressed) Location=ClampLocation(windowStart+((Size)Cursor.Position-(Size)down));
             pressed=false; Capture=false;
-            if(moved || !ClientRectangle.Contains(e.Location)) return;
+            if(moved || !OverCapsule(e.Location)) return;
             long now=Stopwatch.GetTimestamp();
             while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*TapWindowMs/1000) taps.Dequeue();
             taps.Enqueue(now);
             if(taps.Count<ClicksToDismiss) return;
-            if(!SystemInformation.IsMenuAnimationEnabled) { Close(); return; }
-            anchorHelp.Hide(this);
-            var old=Region; Region=null; if(old!=null) old.Dispose();
-            SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|Layered);
-            burstSurface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-            animation.Start(); PresentBubbles();
-            if(!IsDisposed) frames.Start();
+            if(!SystemInformation.IsMenuAnimationEnabled || !layer.Available) { Close(); return; }
+            anchorHelp.Hide(this); burst.Start(); frames.Start(); RefreshSurface();
         }
-        protected override void OnPaintBackground(PaintEventArgs e) {
-            if(!animation.IsRunning) e.Graphics.Clear(shelf.PanelColor);
+        public void RefreshSurface() {
+            if(!Visible || IsDisposed) return;
+            if(!layer.Available) { Invalidate(); return; }
+            var g=layer.Graphics;
+            g.Clear(Color.Transparent); ConfigureCapsuleGraphics(g,zoom);
+            if(burst.IsRunning) DrawBubbles(g);
+            else PaintReminder(g,new CapsuleParts(face),(orbit.ElapsedMilliseconds%RevolutionMs)/RevolutionMs,0);
+            if(layer.Present(Handle,Location)) return;
+            frames.Stop(); layer.Dispose();
+            if(burst.IsRunning) { Close(); return; }
+            SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
+            Region=CapsuleMask(new CapsuleParts(face),zoom);
+            Invalidate();
         }
         protected override void OnPaint(PaintEventArgs e) {
-            var g=e.Graphics;
-            g.ScaleTransform(zoom,zoom); g.SmoothingMode=SmoothingMode.AntiAlias;
-            if(animation.IsRunning) return;
-            var rect=Pill;
-            float mid=rect.Top+rect.Height/2;
-            using(var outline=Rounded(rect,Math.Min(rect.Height/2,20)))
-            using(var fill=new SolidBrush(shelf.PanelColor))
-            using(var edge=new Pen(Color.FromArgb(90,shelf.Muted),1/zoom)) { g.FillPath(fill,outline); g.DrawPath(edge,outline); }
-            using(var dots=new SolidBrush(anchorHover?shelf.Ice:shelf.Muted))
-                for(int col=0;col<2;col++) for(int row=0;row<3;row++)
-                    g.FillEllipse(dots,rect.Left+12+col*4,mid-5+row*4,2,2);
-            using(var divider=new Pen(Color.FromArgb(42,shelf.Muted),1/zoom))
-                g.DrawLine(divider,rect.Left+AnchorWidth-5,mid-7,rect.Left+AnchorWidth-5,mid+7);
-            using(var font=new Font("Microsoft YaHei UI",13,FontStyle.Regular,GraphicsUnit.Pixel))
-            using(var brush=new SolidBrush(shelf.Ink))
-            using(var format=new StringFormat { LineAlignment=StringAlignment.Center })
-                g.DrawString(message,font,brush,new RectangleF(rect.X+AnchorWidth,rect.Y+4,
-                    rect.Width-AnchorWidth-13,rect.Height-8),format);
+            ConfigureCapsuleGraphics(e.Graphics,zoom);
+            PaintReminder(e.Graphics,new CapsuleParts(face),0,0);
         }
-        void PresentBubbles() {
-            using(var g=Graphics.FromImage(burstSurface)) {
-                g.Clear(Color.Transparent);
-                g.ScaleTransform(zoom,zoom); g.SmoothingMode=SmoothingMode.AntiAlias;
-                DrawBubbles(g);
+        public void PaintReminder(Graphics g,CapsuleParts parts,float phase,float confirm) {
+            var envelope=RectangleF.FromLTRB(parts.Left.Left,parts.Left.Top,parts.Right.Right,parts.Right.Bottom);
+            PaintOrbit(g,envelope,phase,false,1-confirm);
+            shelf.PaintCap(g,parts.Left,true,anchorHover?.26f:0,false,zoom);
+            shelf.PaintMiddle(g,parts.Middle,false,false,1,zoom);
+            shelf.PaintCap(g,parts.Right,false,confirm*.94f,false,zoom);
+            var c=Center(parts.Left);
+            using(var dots=new SolidBrush(Alpha(anchorHover?shelf.Ice:shelf.Muted,1-.75f*confirm)))
+                for(int col=0;col<2;col++) for(int row=0;row<3;row++)
+                    g.FillEllipse(dots,c.X-3+col*4,c.Y-5+row*4,2,2);
+            if(confirm>0) PaintCheck(g,Center(parts.Right),Alpha(shelf.CapsuleAccentInk,confirm));
+            if(parts.Middle.Width>25) {
+                var text=parts.Middle; text.Inflate(-12,-4);
+                using(var brush=new SolidBrush(shelf.Ink))
+                using(var format=new StringFormat { LineAlignment=StringAlignment.Center })
+                    g.DrawString(message,SatelliteFont,brush,text,format);
             }
-            var data=burstSurface.LockBits(ClientRectangle,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
-            bool ok;
-            try { ok=PresentSurface(Handle,Width,Height,data.Scan0,data.Stride); }
-            finally { burstSurface.UnlockBits(data); }
-            if(!ok) Close();
+            var clip=g.Save();
+            var keepTextClear=parts.Middle; keepTextClear.Inflate(-8,-3);
+            if(keepTextClear.Width>0 && keepTextClear.Height>0) g.SetClip(keepTextClear,CombineMode.Exclude);
+            PaintOrbit(g,envelope,phase,true,1-confirm);
+            g.Restore(clip);
+        }
+        void PaintOrbit(Graphics g,RectangleF bounds,float phase,bool front,float opacity) {
+            if(opacity<.01f) return;
+            var state=g.Save();
+            var c=Center(bounds);
+            g.TranslateTransform(c.X,c.Y); g.RotateTransform(-10);
+            float rx=bounds.Width/2+9,ry=bounds.Height*.49f+6;
+            var ring=new RectangleF(-rx,-ry,2*rx,2*ry);
+            var blue=shelf.ThemeColor(0x7cc5d7,0x548fa5);
+            var light=shelf.ThemeColor(0xccf4ff,0x217a96);
+            float depth=(front?1:.53f)*opacity;
+            using(var glow=new Pen(Alpha(blue,.15f*depth),3.2f))
+            using(var wire=new Pen(Alpha(blue,.65f*depth),.9f)) {
+                g.DrawArc(glow,ring,front?0:180,180);
+                g.DrawArc(wire,ring,front?0:180,180);
+            }
+            // The light follows the projected ellipse; the rear pass falls behind the capsule.
+            const int segments=14;
+            float head=phase*360+26;
+            using(var halo=new Pen(blue,3.2f))
+            using(var trail=new Pen(light,1.7f)) {
+                halo.StartCap=halo.EndCap=LineCap.Round;
+                trail.StartCap=trail.EndCap=LineCap.Round;
+                for(int i=segments-1;i>=0;i--) {
+                    float angle=head-(i+1)*4;
+                    float normalized=((angle+2)%360+360)%360;
+                    if((normalized<180)!=front) continue;
+                    float energy=1-i/(float)segments;
+                    energy*=energy;
+                    halo.Color=Alpha(blue,.33f*energy*depth);
+                    trail.Color=Alpha(light,.96f*energy*depth);
+                    trail.Width=.9f+.8f*energy;
+                    g.DrawArc(halo,ring,angle,5);
+                    g.DrawArc(trail,ring,angle,5);
+                }
+            }
+            if((head%360<180)==front) {
+                double radians=head*Math.PI/180;
+                float x=rx*(float)Math.Cos(radians),y=ry*(float)Math.Sin(radians);
+                using(var bloomPath=new GraphicsPath()) {
+                    bloomPath.AddEllipse(x-4,y-4,8,8);
+                    using(var bloom=new PathGradientBrush(bloomPath) {
+                        CenterColor=Alpha(blue,.47f*depth),SurroundColors=new[]{Alpha(blue,0)}
+                    }) g.FillPath(bloom,bloomPath);
+                }
+                using(var core=new SolidBrush(Alpha(light,depth))) g.FillEllipse(core,x-1,y-1,2,2);
+            }
+            g.Restore(state);
         }
         void DrawBubbles(Graphics g) {
-            var rect=Pill;
-            float t=Math.Min(1,animation.ElapsedMilliseconds/340f);
+            float t=Fraction(burst.ElapsedMilliseconds/(float)BurstMs);
             float fade=(1-t)*(1-t);
-            using(var edge=new Pen(Color.FromArgb((int)(220*fade),shelf.Ice),1.35f))
-            using(var fill=new SolidBrush(Color.FromArgb((int)(120*fade),shelf.Ice))) {
-                for(int i=0;i<16;i++) {
-                    float x=rect.Left+(i+.5f)*rect.Width/16+(i%3-1)*8*t;
-                    float y=rect.Top+rect.Height/2+(i%2==0?-1:1)*(4+t*rect.Height*.4f);
-                    float r=(3+i%4)*(1+.55f*t);
+            using(var edge=new Pen(Color.FromArgb((int)(205*fade),shelf.Ice),1.2f))
+            using(var fill=new SolidBrush(Color.FromArgb((int)(86*fade),shelf.Ice))) {
+                for(int i=0;i<17;i++) {
+                    float x=face.Left+(i+.5f)*face.Width/17+(i%5-2)*6*t;
+                    float y=Center(face).Y+(i%2==0?-1:1)*(3+t*face.Height*(.31f+.04f*(i%4)));
+                    float r=(2.4f+i%5*.88f)*(1+.55f*t);
                     g.FillEllipse(fill,x-r,y-r,r*2,r*2); g.DrawEllipse(edge,x-r,y-r,r*2,r*2);
                 }
             }
         }
         protected override void Dispose(bool disposing) {
-            if(disposing) { frames.Dispose(); anchorHelp.Dispose(); if(burstSurface!=null) burstSurface.Dispose(); }
+            if(disposing) { frames.Dispose(); anchorHelp.Dispose(); if(layer!=null) layer.Dispose(); }
             base.Dispose(disposing);
         }
     }

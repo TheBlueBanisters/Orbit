@@ -5,6 +5,7 @@
 #include <vector>
 #include <limits>
 #include <algorithm>
+#include <new>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 #include <commoncontrols.h>
@@ -90,6 +91,41 @@ extern "C" __declspec(dllexport) BOOL WINAPI PresentSurface(HWND window, int w, 
     }
     DeleteDC(dc);
     return ok;
+}
+
+struct SatelliteLayer {
+    HDC dc;
+    HBITMAP image;
+    HGDIOBJ previous;
+    SIZE size;
+};
+// One premultiplied DIB per animated window, shared directly with GDI+.
+extern "C" __declspec(dllexport) SatelliteLayer* WINAPI CreateSatelliteLayer(int width,int height,void** pixels) {
+    BITMAPINFO info{};
+    info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=width;
+    info.bmiHeader.biHeight=-height;
+    info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;
+    HDC dc=CreateCompatibleDC(nullptr);
+    if(!dc) return nullptr;
+    HBITMAP image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,pixels,nullptr,0);
+    if(!image) { DeleteDC(dc); return nullptr; }
+    auto previous=SelectObject(dc,image);
+    auto layer=new(std::nothrow) SatelliteLayer{dc,image,previous,{width,height}};
+    if(!layer) { SelectObject(dc,previous); DeleteObject(image); DeleteDC(dc); }
+    return layer;
+}
+extern "C" __declspec(dllexport) BOOL WINAPI MoveSatelliteLayer(SatelliteLayer* layer,HWND window,int x,int y) {
+    POINT target{x,y}, origin{};
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    return UpdateLayeredWindow(window,nullptr,&target,&layer->size,layer->dc,&origin,0,&blend,ULW_ALPHA);
+}
+extern "C" __declspec(dllexport) void WINAPI FreeSatelliteLayer(SatelliteLayer* layer) {
+    SelectObject(layer->dc,layer->previous);
+    DeleteObject(layer->image);
+    DeleteDC(layer->dc);
+    delete layer;
 }
 
 static BOOL CALLBACK locateView(HWND root, LPARAM result) {
