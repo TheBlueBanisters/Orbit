@@ -29,9 +29,11 @@ sealed partial class Shelf
             Color.FromArgb(0xd5,0xb8,0x8e),Color.FromArgb(0xdc,0x89,0x89),Color.FromArgb(0xc9,0xcd,0xd2)
         };
         static readonly Color[] OrbitPalette={
-            Color.FromArgb(197,161,255),Color.FromArgb(110,243,193),Color.FromArgb(108,221,255),
-            Color.FromArgb(255,190,114),Color.FromArgb(255,153,218)
+            Color.FromArgb(138,246,181),Color.FromArgb(155,220,255),Color.FromArgb(255,221,145),
+            Color.FromArgb(255,153,164),Color.FromArgb(226,233,241)
         };
+        static readonly float[] SweepStops={0f,.125f,.25f,.375f,.5f,.625f,.75f,.875f,1f};
+        const float SweepHalfAngle=58;
 
         public static float Corner(RectangleF face) { return Math.Min(Radius,Math.Min(face.Width,face.Height)/2); }
         public static float CoreOffset { get { return Padding+CoreRadius+4; } }
@@ -142,33 +144,23 @@ sealed partial class Shelf
             var state=g.Save();
             g.RotateTransform(OrbitTilt);
             var ring=new RectangleF(-a,-b,a*2,b*2);
-            float start=near?0:180, depth=near?1:.64f;
-            using(var halo=new Pen(Alpha(ink,.09f*depth),9))
-            using(var glow=new Pen(Alpha(ink,.16f*depth),5.3f))
-            using(var band=new Pen(Alpha(ink,.79f*depth),OrbitWidth)) {
+            float start=near?0:180;
+            using(var halo=new Pen(Alpha(ink,.085f),9))
+            using(var glow=new Pen(Alpha(ink,.15f),5.3f))
+            using(var band=new Pen(Alpha(ink,.70f),OrbitWidth)) {
                 g.DrawArc(halo,ring,start,180);
                 g.DrawArc(glow,ring,start,180);
                 g.DrawArc(band,ring,start,180);
             }
             // The light is a continuous graded sweep. Split only at the depth boundary and angle wrap.
             for(int turn=-1;turn<=1;turn++) {
-                float tail=phase+turn*360-58, tip=tail+86;
+                float tail=phase+turn*360-SweepHalfAngle, tip=tail+2*SweepHalfAngle;
                 float from=Math.Max(tail,start),to=Math.Min(tip,start+180);
                 if(to<=from) continue;
                 var p=EllipsePoint(a,b,tail); var q=EllipsePoint(a,b,tip);
-                var bright=Color.FromArgb((ink.R+255)/2,(ink.G+255)/2,(ink.B+255)/2);
-                using(var tint=new LinearGradientBrush(p,q,Alpha(ink,0),Alpha(ink,0)))
-                using(var shine=new LinearGradientBrush(p,q,Alpha(ink,0),Alpha(ink,0))) {
-                    tint.InterpolationColors=new ColorBlend {
-                        Positions=new[]{0f,.35f,.70f,.85f,1f},
-                        Colors=new[]{Alpha(ink,0),Alpha(ink,.16f*depth),Alpha(ink,.55f*depth),
-                            Alpha(ink,.35f*depth),Alpha(ink,0)}
-                    };
-                    shine.InterpolationColors=new ColorBlend {
-                        Positions=new[]{0f,.34f,.74f,.9f,1f},
-                        Colors=new[]{Alpha(ink,0),Alpha(bright,.27f*depth),Alpha(bright,depth),
-                            Alpha(bright,.5f*depth),Alpha(ink,0)}
-                    };
+                var bright=Color.FromArgb((ink.R*3+255)/4,(ink.G*3+255)/4,(ink.B*3+255)/4);
+                using(var tint=SoftSweep(p,q,ink,.24f))
+                using(var shine=SoftSweep(p,q,bright,.57f)) {
                     using(var aura=new Pen(tint,8))
                     using(var flare=new Pen(shine,OrbitWidth)) {
                         g.DrawArc(aura,ring,from,to-from);
@@ -177,6 +169,16 @@ sealed partial class Shelf
                 }
             }
             g.Restore(state);
+        }
+        static LinearGradientBrush SoftSweep(PointF p,PointF q,Color color,float peak) {
+            var shades=new Color[SweepStops.Length];
+            for(int i=0;i<shades.Length;i++) {
+                double light=Math.Sin(Math.PI*SweepStops[i]);
+                shades[i]=Alpha(color,peak*(float)(light*light));
+            }
+            return new LinearGradientBrush(p,q,color,color) {
+                InterpolationColors=new ColorBlend { Positions=SweepStops,Colors=shades }
+            };
         }
         static PointF EllipsePoint(float a,float b,float degrees) {
             double angle=degrees*Math.PI/180,c=Math.Cos(angle),s=Math.Sin(angle);
