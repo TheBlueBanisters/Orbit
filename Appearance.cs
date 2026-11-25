@@ -221,7 +221,7 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g,(face.Top+Header)/2f);
+            DrawContents(g,(face.Top+Header)/2f+2);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
@@ -238,10 +238,10 @@ sealed partial class Shelf
         }
     }
     void DrawContents(Graphics g,float mid) {
-        const float brandHeight=28;
-        g.DrawImage(brandMark,new RectangleF(17,mid-brandHeight*brandCenter,brandHeight,brandHeight));
-        const float wordHeight=16;
-        var wordBounds=new RectangleF(49,mid-wordHeight*wordmarkCenter,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
+        const float brandHeight=24;
+        g.DrawImage(brandMark,new RectangleF(19,mid-brandHeight*brandCenter,brandHeight,brandHeight));
+        const float wordHeight=14;
+        var wordBounds=new RectangleF(47,mid-wordHeight*wordmarkCenter,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
         using(var tint=new ImageAttributes()) {
             if(daylight>0) {
                 // Keep the transparent letter contours and replace their ink color.
