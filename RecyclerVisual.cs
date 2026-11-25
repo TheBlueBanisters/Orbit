@@ -26,6 +26,7 @@ sealed partial class Shelf
         float radius=Mix(9,VortexRadius+.8f*pull,fade);
         var disc=new RectangleF(-radius,-radius,2*radius,2*radius);
         var state=g.Save();
+        g.InterpolationMode=InterpolationMode.Bilinear;
         g.TranslateTransform(center.X,center.Y);
         PaintRecyclerImage(g,recyclerDepth,disc,fade*(1-daylight));
         g.RotateTransform(32-(float)(dustSeconds*VortexSpin%360));
@@ -56,7 +57,7 @@ sealed partial class Shelf
     }
     // Bake the shadow well and gas separately so the wisps can sink without moving the dark center.
     static void CreateRecyclerTextures(out Bitmap depth,out Bitmap dayDepth,out Bitmap nebula) {
-        const int size=256;
+        const int size=160;
         var shadow=new int[size*size];
         var dayShadow=new int[size*size];
         var gas=new int[size*size];
@@ -187,7 +188,7 @@ sealed partial class Shelf
         var previous=DustPosition(particle,center,start);
         float width=Mix(.32f,1.06f,particle.Light);
         float opacity=visibility*Mix(.29f,.91f,particle.Light);
-        const int segments=7;
+        const int segments=6;
         for(int step=1;step<=segments;step++) {
             float along=step/(float)segments;
             var next=DustPosition(particle,center,Mix(start,t,along));

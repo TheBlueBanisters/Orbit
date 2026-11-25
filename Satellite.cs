@@ -48,20 +48,20 @@ sealed partial class Shelf
     }
     void InitializeSatelliteButton() {
         satelliteButtonFrames.Tick+=delegate {
-            if(!UpdateRecyclerFrame() && WindowFromPoint(SatelliteOrigin())!=Handle) return;
+            if(recyclerClockRunning || WindowFromPoint(SatelliteOrigin())!=Handle) return;
             if(composition) QueueFrame(true);
             else Invalidate(SatelliteGlyphBounds());
         };
     }
     void UpdateSatelliteButtonTimer() {
-        if(ready) satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
+        if(!ready) return;
+        satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
+        UpdateRecyclerClock();
     }
     Rectangle SatelliteGlyphBounds() {
         float mid=HeaderCenter(composition?ShadowInset:0);
         var logical=RecyclerVisible?RecyclerBounds(mid):new RectangleF(SatelliteButtonCenter-12,mid-12,24,24);
-        return Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(
-            (int)Math.Floor(logical.Left*scale),(int)Math.Floor(logical.Top*scale),
-            (int)Math.Ceiling(logical.Right*scale),(int)Math.Ceiling(logical.Bottom*scale)));
+        return PanelPixels(logical);
     }
     static void PaintSatelliteGlyph(Graphics g,PointF center,double seconds,Color stroke,Color core,float expansion=0) {
         float outer=8+1.7f*expansion,inner=4.3f+.7f*expansion;

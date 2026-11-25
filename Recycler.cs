@@ -8,12 +8,17 @@ using System.Windows.Forms;
 sealed partial class Shelf
 {
     const int RecycleHoldMs=450, RecyclerCloseMs=175, RecyclerIntakeMs=550;
+    const int RecyclerFrameMs=10;
     const int RecyclerEscapeId=1, HotKeyMessage=0x0312;
     const uint HotKeyNoRepeat=0x4000;
     const float RecyclerHalfWidth=38, RecyclerHalfHeight=27;
     readonly Timer recycleHold=new Timer { Interval=20 };
     readonly Stopwatch heldFor=new Stopwatch();
     readonly Stopwatch recyclerOpening=new Stopwatch(), recyclerClosing=new Stopwatch();
+    System.Threading.Timer recyclerFrames;
+    Action recyclerFrameAction;
+    int recyclerFramePending;
+    bool recyclerClockRunning;
     bool recycleArmed,shelfDragging,recycleHot;
     bool recycleEscapeRegistered;
     PointF dragPointer;
@@ -24,10 +29,13 @@ sealed partial class Shelf
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
 
-    bool RecyclerVisible { get { return recycleArmed || recyclerClosing.IsRunning; } }
+    bool RecyclerVisible { get { return recyclerOpening.IsRunning; } }
 
     void InitializeRecycler() {
         CreateRecyclerTextures(out recyclerDepth,out recyclerDayDepth,out recyclerNebula);
+        recyclerFrameAction=RenderRecyclerPulse;
+        recyclerFrames=new System.Threading.Timer(PostRecyclerPulse,null,
+            System.Threading.Timeout.Infinite,System.Threading.Timeout.Infinite);
         recycleHold.Tick+=delegate {
             if(held==null || !Capture || (Control.MouseButtons&MouseButtons.Left)==0) {
                 CancelRecyclePress();
@@ -39,6 +47,33 @@ sealed partial class Shelf
             }
             if(!recycleArmed && heldFor.ElapsedMilliseconds>=RecycleHoldMs) ArmRecycler();
         };
+    }
+    void UpdateRecyclerClock() {
+        bool running=RecyclerVisible && satelliteButtonFrames.Enabled;
+        if(recyclerFrames==null || running==recyclerClockRunning) return;
+        recyclerClockRunning=running;
+        int interval=running?RecyclerFrameMs:System.Threading.Timeout.Infinite;
+        recyclerFrames.Change(interval,interval);
+    }
+    void PostRecyclerPulse(object state) {
+        // One pending UI callback keeps the frame clock independent of continuous mouse messages.
+        if(System.Threading.Interlocked.Exchange(ref recyclerFramePending,1)!=0) return;
+        try { BeginInvoke(recyclerFrameAction); }
+        catch(InvalidOperationException) { System.Threading.Interlocked.Exchange(ref recyclerFramePending,0); }
+    }
+    void RenderRecyclerPulse() {
+        try {
+            if(!ready || !recyclerClockRunning) return;
+            if(composition) {
+                if(!queued) PaintLayeredPanel();
+            }
+            else { UpdateRecyclerFrame(); Invalidate(); }
+        } finally { System.Threading.Interlocked.Exchange(ref recyclerFramePending,0); }
+    }
+    void QueueMovingItem() {
+        if(recyclerClockRunning) return;
+        if(composition) QueueFrame(true);
+        else Invalidate();
     }
     static bool RecycleEscapeDown() { return GetAsyncKeyState((int)Keys.Escape)<0; }
     void StartRecycleHold() {
@@ -54,22 +89,27 @@ sealed partial class Shelf
     }
     void ArmRecycler() {
         recycleArmed=true;
+        ShowRecycler();
+    }
+    void ShowRecycler() {
+        if(RecyclerVisible && !recyclerClosing.IsRunning) return;
         recyclerOpening.Restart();
         recyclerClosing.Reset();
         ClearIntake();
         dustSeconds=previousFrame=0;
         recyclePull=0;
-        if(satelliteButtonFrames.Enabled) satelliteButtonFrames.Interval=16;
         tip.Hide(this);
         tip.SetToolTip(this,null);
-        Invalidate();
+        UpdateRecyclerClock();
+        if(composition) QueueFrame(true);
+        else Invalidate();
     }
     void EndRecycleGesture() {
         StopRecycleHold();
         heldFor.Reset();
         shelfDragging=recycleHot=false;
-        if(!recycleArmed) return;
         recycleArmed=false;
+        if(!RecyclerVisible || recyclerClosing.IsRunning) return;
         if(satelliteButtonFrames.Enabled) {
             closingFrom=RecyclerOpening();
             recyclerClosing.Restart();
@@ -106,7 +146,9 @@ sealed partial class Shelf
         return recycleHot;
     }
     float RecyclerOpening() {
-        return satelliteButtonFrames.Enabled?Smooth(Fraction(recyclerOpening.ElapsedMilliseconds/190f)):1f;
+        if(!satelliteButtonFrames.Enabled) return 1;
+        float rest=1-Fraction(recyclerOpening.ElapsedMilliseconds/145f);
+        return Mix(.62f,1,1-rest*rest);
     }
     RectangleF DragIconBounds(PointF pointer) {
         var center=VortexCenter(HeaderCenter(composition?ShadowInset:0));
@@ -136,34 +178,36 @@ sealed partial class Shelf
         recyclerClosing.Reset();
         recyclerOpening.Reset();
         satelliteHover=false;
-        satelliteButtonFrames.Interval=NormalSatelliteFrameMs;
+        UpdateRecyclerClock();
     }
-    bool UpdateRecyclerFrame() {
+    void UpdateRecyclerFrame() {
         if(recyclerClosing.IsRunning && recyclerClosing.ElapsedMilliseconds>=(intakeIcon==null?RecyclerCloseMs:RecyclerIntakeMs)) {
             ResetRecyclerMotion();
-            Invalidate();
+            panelDirty=true;
         }
-        if(!RecyclerVisible) return false;
+        if(!RecyclerVisible) return;
         double now=recyclerOpening.Elapsed.TotalSeconds;
         float dt=(float)Math.Min(.075,now-previousFrame);
         previousFrame=now;
         float pull=0;
-        if(recycleArmed) {
+        if(!recyclerClosing.IsRunning) {
             var center=VortexCenter(HeaderCenter(composition?ShadowInset:0));
-            pull=1-Smooth(Fraction((RecyclerDistance(Logical(PointToClient(Cursor.Position)),center)-11)/43));
+            var pointer=shelfDragging?dragPointer:Logical(PointToClient(Cursor.Position));
+            pull=1-Smooth(Fraction((RecyclerDistance(pointer,center)-11)/43));
             if(recycleHot) pull=Math.Max(.66f,pull);
         }
         else if(intakeIcon!=null)
             pull=1-Smooth(Fraction((recyclerClosing.ElapsedMilliseconds-170)/330f));
         recyclePull=Mix(recyclePull,pull,Fraction(dt*13));
         dustSeconds+=dt*(1+recyclePull*.79f);
-        return true;
     }
     void PaintRecycler(Graphics g,float mid) {
         bool animate=satelliteButtonFrames.Enabled;
         float closing=recyclerClosing.ElapsedMilliseconds;
         bool consuming=intakeIcon!=null;
-        float appear=recycleArmed?RecyclerOpening():Mix(closingFrom,1,consuming?Smooth(Fraction(closing/94f)):0);
+        float appear=recyclerClosing.IsRunning
+            ?Mix(closingFrom,1,consuming?Smooth(Fraction(closing/94f)):0)
+            :RecyclerOpening();
         float exit=consuming?Fraction((closing-255)/(RecyclerIntakeMs-255)):Fraction(closing/RecyclerCloseMs);
         float fade=appear*(1-Smooth(exit));
         var center=VortexCenter(mid);

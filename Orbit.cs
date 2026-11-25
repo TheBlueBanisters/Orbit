@@ -234,7 +234,9 @@ sealed partial class Shelf : Form
         base.OnDragEnter(e); SetDrawer(false);
         if(e.Data.GetDataPresent(DataFormats.FileDrop)) {
             e.Effect=(e.AllowedEffect&DragDropEffects.Link)!=0?DragDropEffects.Link:e.AllowedEffect&DragDropEffects.Copy;
-            dragging=e.Effect!=DragDropEffects.None; Invalidate();
+            dragging=e.Effect!=DragDropEffects.None;
+            if(dragging && exporting!=null) ShowRecycler();
+            Invalidate();
         }
     }
     Point DragPosition(Point client) {
@@ -245,7 +247,8 @@ sealed partial class Shelf : Form
         if(exporting==null) return;
         var client=PointToClient(new Point(e.X,e.Y));
         if(!TrackRecyclerTarget(client)) exporting.Position=DragPosition(client);
-        Invalidate();
+        if(dragging) QueueMovingItem();
+        else Invalidate();
     }
     protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dragging=recycleHot=false; Invalidate(); }
     protected override void OnDragDrop(DragEventArgs e) {
@@ -282,11 +285,17 @@ sealed partial class Shelf : Form
         if(held!=null) {
             if(!shelfDragging && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
             if(ClientRectangle.Contains(e.Location)) {
-                if(!shelfDragging) { tip.Hide(this); tip.SetToolTip(this,null); }
+                bool lift=!shelfDragging;
                 shelfDragging=true;
                 dragPointer=new PointF(e.X/scale,e.Y/scale);
+                if(lift) {
+                    motion.Stop(); fading=hover=null;
+                    menuAlpha=0; menuHover=organizeHover=satelliteHover=false;
+                    ShowRecycler();
+                }
                 TrackRecyclerTarget(e.Location);
-                Invalidate();
+                if(lift) Invalidate();
+                else QueueMovingItem();
                 return;
             }
 

@@ -32,12 +32,12 @@ sealed partial class Shelf
     Size maskSize;
     Entry fading;
     float itemAlpha,menuAlpha,oldMenuAlpha;
-    Bitmap surface,buttonBackdrop;
-    Rectangle buttonPixels;
+    CapsuleLayer panelLayer;
+    Bitmap panelBackdrop;
+    Rectangle paintedGlyph,paintedDrag;
     Bitmap panelShadow,drawerShadow;
     const int ShadowInset=6;
     float brandCenter,wordmarkCenter;
-    [DllImport("OrbitLayout.dll")] static extern bool PresentSurface(IntPtr hwnd,int w,int h,IntPtr pixels,int stride);
 
     void InitializeAppearance() {
         brandCenter=VisibleVerticalCenter((Bitmap)brandMark);
@@ -128,6 +128,7 @@ sealed partial class Shelf
         ready=false;
         StopRecycleHold();
         recycleHold.Dispose();
+        if(recyclerFrames!=null) recyclerFrames.Dispose();
         ClearIntake();
         if(recyclerNebula!=null) recyclerNebula.Dispose();
         if(recyclerDepth!=null) recyclerDepth.Dispose();
@@ -135,8 +136,8 @@ sealed partial class Shelf
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
-        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose(); if(surface!=null) surface.Dispose();
-        if(buttonBackdrop!=null) buttonBackdrop.Dispose();
+        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose();
+        ReleasePanelSurface();
         if(panelShadow!=null) panelShadow.Dispose();
         if(drawerShadow!=null) drawerShadow.Dispose();
     }
@@ -195,49 +196,89 @@ sealed partial class Shelf
         // The shelf shows its own menu on mouse-up. DefWindowProc would relay this to Explorer.
         if(m.Msg==0x007b) { m.Result=IntPtr.Zero; return; }
         if(ready && composition && m.Msg==0x000f) {
-            ValidateRect(Handle,IntPtr.Zero); QueueFrame(); return;
+            ValidateRect(Handle,IntPtr.Zero); QueueFrame(true); return;
         }
         base.WndProc(ref m);
     }
-    void QueueFrame(bool glyphOnly=false) {
+    void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
-        panelDirty|=!glyphOnly;
+        panelDirty|=!effectsOnly;
         if(queued) return;
-        queued=true; BeginInvoke(new Action(delegate {
-            queued=false;
-            if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
-            if(surface==null || surface.Size!=ClientSize) {
-                if(surface!=null) surface.Dispose();
-                surface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-                panelDirty=true;
+        queued=true;
+        BeginInvoke(new Action(PaintLayeredPanel));
+    }
+    void ReleasePanelSurface() {
+        if(panelLayer!=null) { panelLayer.Dispose(); panelLayer=null; }
+        if(panelBackdrop!=null) { panelBackdrop.Dispose(); panelBackdrop=null; }
+        paintedGlyph=paintedDrag=Rectangle.Empty;
+    }
+    void UsePanelPaintFallback() {
+        ReleasePanelSurface();
+        composition=false;
+        SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
+        DockCorner(); maskVisible=null; UpdateMask(!obstructed);
+    }
+    Rectangle PanelPixels(RectangleF region) {
+        return Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(
+            (int)Math.Floor(region.Left*scale),(int)Math.Floor(region.Top*scale),
+            (int)Math.Ceiling(region.Right*scale),(int)Math.Ceiling(region.Bottom*scale)));
+    }
+    static Rectangle JoinPaintAreas(Rectangle first,Rectangle second) {
+        if(first.IsEmpty) return second;
+        if(second.IsEmpty) return first;
+        return Rectangle.Union(first,second);
+    }
+    void RestorePanelArea(Graphics g,Rectangle area) {
+        if(!area.IsEmpty) g.DrawImage(panelBackdrop,area,area,GraphicsUnit.Pixel);
+    }
+    void PaintLayeredPanel() {
+        queued=false;
+        if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
+        if(panelBackdrop==null || panelBackdrop.Size!=ClientSize) {
+            ReleasePanelSurface();
+            panelLayer=new CapsuleLayer(ClientSize);
+            if(!panelLayer.Available) { UsePanelPaintFallback(); return; }
+            panelBackdrop=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+            panelDirty=true;
+        }
+
+        UpdateRecyclerFrame();
+        var glyph=SatelliteGlyphBounds();
+        var drag=MovingItemPixels();
+        var g=panelLayer.Graphics;
+        g.ResetTransform();
+        g.ResetClip();
+        g.CompositingMode=CompositingMode.SourceCopy;
+        g.InterpolationMode=InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode=PixelOffsetMode.Half;
+        Rectangle dirty;
+        if(panelDirty) {
+            panelDirty=false;
+            using(var backdrop=Graphics.FromImage(panelBackdrop)) {
+                backdrop.Clear(Color.Transparent);
+                DrawPanel(backdrop,true,false);
             }
-            var glyph=SatelliteGlyphBounds();
-            bool redraw=panelDirty || buttonBackdrop==null || glyph!=buttonPixels;
-            if(redraw) {
-                panelDirty=false;
-                using(var g=Graphics.FromImage(surface)) { g.Clear(Color.Transparent); DrawPanel(g,true,false); }
-                if(buttonBackdrop!=null) buttonBackdrop.Dispose();
-                buttonBackdrop=surface.Clone(glyph,PixelFormat.Format32bppPArgb);
-                buttonPixels=glyph;
-            }
-            using(var g=Graphics.FromImage(surface)) {
-                if(!redraw) {
-                    g.CompositingMode=CompositingMode.SourceCopy;
-                    g.DrawImageUnscaled(buttonBackdrop,buttonPixels.Location);
-                    g.CompositingMode=CompositingMode.SourceOver;
-                }
-                SatelliteLook.Setup(g,scale);
-                DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
-            }
-            var data=surface.LockBits(ClientRectangle,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
-            bool ok;
-            try { ok=PresentSurface(Handle,Width,Height,data.Scan0,data.Stride); }
-            finally { surface.UnlockBits(data); }
-            if(!ok) {
-                composition=false; SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
-                DockCorner(); maskVisible=null; UpdateMask(!obstructed);
-            }
-        }));
+            dirty=ClientRectangle;
+            g.DrawImageUnscaled(panelBackdrop,Point.Empty);
+        } else {
+            var glyphArea=JoinPaintAreas(paintedGlyph,glyph);
+            var dragArea=JoinPaintAreas(paintedDrag,drag);
+            RestorePanelArea(g,glyphArea);
+            RestorePanelArea(g,dragArea);
+            dirty=JoinPaintAreas(glyphArea,dragArea);
+        }
+        paintedGlyph=glyph;
+        paintedDrag=drag;
+        g.CompositingMode=CompositingMode.SourceOver;
+        SatelliteLook.Setup(g,scale);
+        if(!drag.IsEmpty) {
+            var clip=g.Save();
+            using(var outline=Rounded(PanelFace(true),8)) g.SetClip(outline);
+            DrawMovingItem(g);
+            g.Restore(clip);
+        }
+        DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
+        if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
     }
     protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false); }
     static void TextLine(Graphics g,string text,string face,float size,Color color,RectangleF bounds,StringAlignment align) {
@@ -252,16 +293,27 @@ sealed partial class Shelf
         if(composed) face.Inflate(-ShadowInset,-ShadowInset);
         return face;
     }
-    void DrawPanel(Graphics g,bool composed,bool drawButton=true) {
+    void DrawPanelShadow(Graphics g) {
+        if(panelShadow==null || panelShadow.Size!=ClientSize) {
+            if(panelShadow!=null) panelShadow.Dispose();
+            panelShadow=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+            using(var falloff=SoftShadow(W,H,new RectangleF(6,6,W-12,H-12),8,1,5,42))
+            using(var shadow=Graphics.FromImage(panelShadow)) {
+                shadow.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                shadow.DrawImage(falloff,ClientRectangle);
+            }
+        }
+        var pixels=g.Save();
+        g.ResetTransform();
+        g.DrawImageUnscaled(panelShadow,Point.Empty);
+        g.Restore(pixels);
+    }
+    void DrawPanel(Graphics g,bool composed,bool drawEffects=true) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
         var face=PanelFace(composed);
-        if(composed) {
-            if(panelShadow==null)
-                panelShadow=SoftShadow(W,H,new RectangleF(6,6,W-12,H-12),8,1,5,42);
-            g.DrawImage(panelShadow,new RectangleF(0,0,W,H));
-        }
+        if(composed) DrawPanelShadow(g);
         using(var outline=Rounded(face,8))
         using(var fill=new LinearGradientBrush(face,
             Color.FromArgb(composed?Blend(224,230):255,ThemeColor(0x282c32,0xf9fbfc)),
@@ -269,7 +321,7 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g,HeaderCenter(face.Top),drawButton);
+            DrawContents(g,HeaderCenter(face.Top),drawEffects);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
@@ -299,7 +351,7 @@ sealed partial class Shelf
         }
         HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid);
     }
-    void DrawContents(Graphics g,float mid,bool drawButton) {
+    void DrawContents(Graphics g,float mid,bool drawEffects) {
         const float brandHeight=24;
         g.DrawImage(brandMark,new RectangleF(19,mid-brandHeight*brandCenter,brandHeight,brandHeight));
         const float wordHeight=14;
@@ -318,7 +370,7 @@ sealed partial class Shelf
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
         DrawOrganizeButton(g,mid);
-        DrawSatelliteButton(g,mid,drawButton);
+        DrawSatelliteButton(g,mid,drawEffects);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);
@@ -333,20 +385,12 @@ sealed partial class Shelf
         var canvas=g.Save(); g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
         g.TranslateTransform(0,Header-scroll);
         foreach(var item in items) {
-            if((shelfDragging && item==held) || (recycleHot && item==exporting)) continue;
+            if((shelfDragging && item==held) || (dragging && item==exporting)) continue;
             var r=Box(item); if(r.Bottom<scroll || r.Top>scroll+H-Header) continue;
-            if(item==held || item==hover || item==fading) {
-                float alpha=item==held?1:itemAlpha;
-                using(var p=Rounded(r,9))
-                using(var fill=new SolidBrush(Color.FromArgb((int)(26*alpha),Ice))) g.FillPath(fill,p);
-            }
-            g.DrawImage(ItemIcon(item.Path),new Rectangle(r.X+20,r.Y+2,32,32));
-            string name=System.IO.Path.GetFileName(item.Path);
-            if(item.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)) name=System.IO.Path.GetFileNameWithoutExtension(item.Path);
-            TextLine(g,string.IsNullOrEmpty(name)?item.Path:name,"Microsoft YaHei UI",11.5f,Ink,new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
+            DrawItem(g,item,r);
         }
         g.Restore(canvas);
-        DrawDraggedIcon(g);
+        if(drawEffects) DrawMovingItem(g);
         if(MaxScroll()>0) {
             float view=H-Header-13,extent=view+MaxScroll();
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {
@@ -354,5 +398,35 @@ sealed partial class Shelf
                 g.DrawLine(pen,W-10,Header+3+view*scroll/extent,W-10,Header+3+view*(scroll+view)/extent);
             }
         }
+    }
+    void DrawItem(Graphics g,Entry item,Rectangle r) {
+        if(item==held || item==hover || item==fading) {
+            float alpha=item==held?1:itemAlpha;
+            using(var p=Rounded(r,9))
+            using(var fill=new SolidBrush(Color.FromArgb((int)(26*alpha),Ice))) g.FillPath(fill,p);
+        }
+        g.DrawImage(ItemIcon(item.Path),new Rectangle(r.X+20,r.Y+2,32,32));
+        string name=System.IO.Path.GetFileName(item.Path);
+        if(item.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)) name=System.IO.Path.GetFileNameWithoutExtension(item.Path);
+        TextLine(g,string.IsNullOrEmpty(name)?item.Path:name,"Microsoft YaHei UI",11.5f,Ink,new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
+    }
+    Rectangle MovingItemPixels() {
+        RectangleF bounds;
+        if(shelfDragging && held!=null) bounds=DragIconBounds(dragPointer);
+        else if(dragging && exporting!=null && !recycleHot) {
+            bounds=Box(exporting);
+            bounds.Offset(0,Header-scroll);
+        } else return Rectangle.Empty;
+        bounds.Inflate(2,2);
+        return PanelPixels(bounds);
+    }
+    void DrawMovingItem(Graphics g) {
+        if(shelfDragging && held!=null) { DrawDraggedIcon(g); return; }
+        if(!dragging || exporting==null || recycleHot) return;
+        var canvas=g.Save();
+        g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
+        g.TranslateTransform(0,Header-scroll);
+        DrawItem(g,exporting,Box(exporting));
+        g.Restore(canvas);
     }
 }
