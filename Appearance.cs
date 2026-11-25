@@ -68,6 +68,7 @@ sealed partial class Shelf
             if(t>=1) { motion.Stop(); fading=null; }
             Invalidate();
         };
+        InitializeRecycler();
         InitializeSatelliteButton();
         ready=true;
     }
@@ -125,6 +126,7 @@ sealed partial class Shelf
     }
     void DisposeAppearance() {
         ready=false;
+        recycleHold.Dispose();
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
@@ -181,6 +183,8 @@ sealed partial class Shelf
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
         if(m.Msg==0x8029) { SetDrawer(false); return; }
+        // The shelf shows its own menu on mouse-up. DefWindowProc would relay this to Explorer.
+        if(m.Msg==0x007b) { m.Result=IntPtr.Zero; return; }
         if(ready && composition && m.Msg==0x000f) {
             ValidateRect(Handle,IntPtr.Zero); QueueFrame(); return;
         }
@@ -234,13 +238,17 @@ sealed partial class Shelf
             Alignment=align, LineAlignment=StringAlignment.Center, Trimming=StringTrimming.EllipsisCharacter })
             g.DrawString(text,font,brush,bounds,format);
     }
+    RectangleF PanelFace(bool composed) {
+        var face=new RectangleF(0,0,ClientSize.Width/scale,ClientSize.Height/scale);
+        if(composed) face.Inflate(-ShadowInset,-ShadowInset);
+        return face;
+    }
     void DrawPanel(Graphics g,bool composed,bool drawButton=true) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-        var face=new RectangleF(0,0,ClientSize.Width/scale,ClientSize.Height/scale);
+        var face=PanelFace(composed);
         if(composed) {
-            face.Inflate(-ShadowInset,-ShadowInset);
             if(panelShadow==null)
                 panelShadow=SoftShadow(W,H,new RectangleF(6,6,W-12,H-12),8,1,5,42);
             g.DrawImage(panelShadow,new RectangleF(0,0,W,H));
@@ -258,14 +266,14 @@ sealed partial class Shelf
         }
     }
     static float HeaderCenter(float top) { return (top+Header)/2f+2; }
-    static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,float centerY,bool rightAlign) {
+    static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,float centerY) {
         using(var font=new FontFamily(family))
         using(var path=new GraphicsPath())
         using(var transform=new Matrix())
         using(var brush=new SolidBrush(color)) {
             path.AddString(text,font,(int)FontStyle.Regular,size,PointF.Empty,StringFormat.GenericTypographic);
             var ink=path.GetBounds();
-            transform.Translate(x-(rightAlign?ink.Right:ink.Left),centerY-ink.Top-ink.Height/2);
+            transform.Translate(x-ink.Left,centerY-ink.Top-ink.Height/2);
             path.Transform(transform); g.FillPath(brush,path);
         }
     }
@@ -280,7 +288,7 @@ sealed partial class Shelf
             g.DrawLine(mark,x,mid,x+6,mid);
             g.DrawLine(mark,x,mid+4,x+4,mid+4);
         }
-        HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid,false);
+        HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid);
     }
     void DrawContents(Graphics g,float mid,bool drawButton) {
         const float brandHeight=24;
@@ -300,7 +308,6 @@ sealed partial class Shelf
             g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
-        HeaderLabel(g,items.Count+" 项","Microsoft YaHei UI",10.5f,Muted,OrganizeButtonX-10,mid,true);
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawButton);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
@@ -317,6 +324,7 @@ sealed partial class Shelf
         var canvas=g.Save(); g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
         g.TranslateTransform(0,Header-scroll);
         foreach(var item in items) {
+            if((recycleDragging && item==held) || (recycleHot && item==exporting)) continue;
             var r=Box(item); if(r.Bottom<scroll || r.Top>scroll+H-Header) continue;
             if(item==held || item==hover || item==fading) {
                 float alpha=item==held?1:itemAlpha;
@@ -329,6 +337,7 @@ sealed partial class Shelf
             TextLine(g,string.IsNullOrEmpty(name)?item.Path:name,"Microsoft YaHei UI",11.5f,Ink,new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
         }
         g.Restore(canvas);
+        DrawRecyclePreview(g);
         if(MaxScroll()>0) {
             float view=H-Header-13,extent=view+MaxScroll();
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {

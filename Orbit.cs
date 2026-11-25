@@ -32,7 +32,7 @@ sealed partial class Shelf : Form
     float scale=1;
     int scroll;
     Entry selected,hover,held,exporting;
-    bool returned;
+    bool returned,toolbarPressed;
     Point grab,down,original;
     bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown,organizeHover;
     string loadError;
@@ -113,7 +113,7 @@ sealed partial class Shelf : Form
         };
         timer.Tick+=delegate {
             if(organizing || shuttingDown) return;
-            if(reveal.WaitOne(0)) Reveal(); else if(Visible && !Capture && !menu.Visible) CheckLayout();
+            if(reveal.WaitOne(0)) Reveal(); else if(Visible && !Capture && exporting==null && !menu.Visible) CheckLayout();
         };
     }
     void LoadItems() {
@@ -182,12 +182,14 @@ sealed partial class Shelf : Form
             else if(Visible) CheckLayout();
         } finally { organizing=false; }
     }
-    void RemoveEntry(Entry entry) {
-        int index=items.IndexOf(entry); if(index<0) return;
+    bool RemoveEntry(Entry entry) {
+        int index=items.IndexOf(entry); if(index<0) return false;
         items.RemoveAt(index);
-        if(!Save()) items.Insert(index,entry);
+        bool saved=Save();
+        if(!saved) items.Insert(index,entry);
         else if(icons.ContainsKey(entry.Path)) { icons[entry.Path].Dispose(); icons.Remove(entry.Path); }
         selected=hover=null; SetScroll(scroll);
+        return saved;
     }
     void StopDesktopLayout() {
         if(shuttingDown) return;
@@ -240,17 +242,24 @@ sealed partial class Shelf : Form
     }
     protected override void OnDragOver(DragEventArgs e) {
         base.OnDragOver(e);
-        if(exporting!=null) { exporting.Position=DragPosition(PointToClient(new Point(e.X,e.Y))); Invalidate(); }
+        if(exporting==null) return;
+        var client=PointToClient(new Point(e.X,e.Y));
+        recycleHot=OverRecycler(client);
+        if(!recycleHot) exporting.Position=DragPosition(client);
+        Invalidate();
     }
-    protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dragging=false; Invalidate(); }
+    protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dragging=recycleHot=false; Invalidate(); }
     protected override void OnDragDrop(DragEventArgs e) {
         base.OnDragDrop(e); dragging=false; Invalidate();
-        var files=e.Data.GetData(DataFormats.FileDrop) as string[]; if(files==null) return;
-        Point p=Canvas(PointToClient(new Point(e.X,e.Y))); p.Offset(-TileW/2,-18);
+        var client=PointToClient(new Point(e.X,e.Y));
         if(exporting!=null) {
-            returned=true; exporting.Position=DragPosition(PointToClient(new Point(e.X,e.Y))); if(!Save()) exporting.Position=original;
+            returned=true;
+            if(OverRecycler(client)) RecycleEntry(exporting);
+            else { exporting.Position=DragPosition(client); if(!Save()) exporting.Position=original; }
             return;
         }
+        var files=e.Data.GetData(DataFormats.FileDrop) as string[]; if(files==null) return;
+        Point p=Canvas(client); p.Offset(-TileW/2,-18);
         int old=items.Count;
         foreach(var path in files) {
             if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,path)) || !(File.Exists(path)||Directory.Exists(path))) continue;
@@ -259,16 +268,23 @@ sealed partial class Shelf : Form
         if(items.Count>old && !Save()) items.RemoveRange(old,items.Count-old);
     }
     protected override void OnMouseDown(MouseEventArgs e) {
-        base.OnMouseDown(e); if(drawerOpen) return; selected=Hit(e.Location);
+        base.OnMouseDown(e);
+        if(e.Button==MouseButtons.Left) toolbarPressed=Logical(e.Location).Y<Header;
+        if(drawerOpen) return;
+        selected=Hit(e.Location);
         if(e.Button!=MouseButtons.Left || selected==null || e.Clicks>1) return;
         held=selected; down=e.Location; original=held.Position; var p=Canvas(e.Location);
         grab=new Point(p.X-original.X,p.Y-original.Y); Capture=true;
+        StartRecycleHold();
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         if(drawerOpen) { UpdateDrawerHover(Logical(e.Location)); return; }
         if(held!=null) {
-            if(Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
+            if(!recycleDragging && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
+            if(MoveRecyclePreview(e.Location)) return;
+            recycleHold.Stop();
+            recycleDragging=recycleHot=false;
             var item=held;
             held=null; exporting=item; returned=false; Capture=false;
             try {
@@ -282,7 +298,7 @@ sealed partial class Shelf : Form
                     if(result<0) Notify("无法拖出，请检查原文件是否仍在原位置。");
                     else if((result==0 || result==DragDropCompleted) && effect!=DragDropEffects.None) RemoveEntry(item);
                 }
-            } finally { exporting=null; dragging=false; Invalidate(); }
+            } finally { exporting=null; dragging=false; EndRecycleGesture(); Invalidate(); }
             return;
         }
         var point=Logical(e.Location);
@@ -295,21 +311,36 @@ sealed partial class Shelf : Form
         if(transition) {
             menuHover=overMenu; StartTransition(); hover=hit;
         }
-        tip.SetToolTip(this,overOrganize?"整理桌面图标 · 预留右上角":overSatellite?SatelliteHelp():hit==null?null:hit.Path);
+        string help=overOrganize?"整理桌面图标 · 预留右上角":overSatellite?"创建游离卫星":hit==null?null:hit.Path;
+        tip.SetToolTip(this,RecyclerVisible?null:help);
         Invalidate();
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
-        if(!Capture && held!=null) { held.Position=original; held=null; Invalidate(); }
+        if(!Capture && held!=null) { held=null; EndRecycleGesture(); Invalidate(); }
     }
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
+        bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
+        if(e.Button==MouseButtons.Left) toolbarPressed=false;
+        if(e.Button==MouseButtons.Left && held!=null) {
+            var item=held;
+            if(recycleDragging && WindowFromPoint(PointToScreen(e.Location))==Handle) {
+                if(OverRecycler(e.Location)) RecycleEntry(item);
+                else {
+                    item.Position=DragPosition(e.Location);
+                    if(!Save()) item.Position=original;
+                }
+            }
+            held=null; Capture=false; EndRecycleGesture(); Invalidate();
+            return;
+        }
         held=null; Capture=false; selected=Hit(e.Location);
         var p=Logical(e.Location);
         if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
-        if(e.Button==MouseButtons.Left && OrganizeHit(p)) { tip.Hide(this); OrganizeIcons(); }
-        else if(e.Button==MouseButtons.Left && SatelliteHit(p)) CreateSatellite();
-        else if(e.Button==MouseButtons.Left && p.Y<Header && p.X>W-45) SetDrawer(true);
+        if(toolbarClick && OrganizeHit(p)) { tip.Hide(this); OrganizeIcons(); }
+        else if(toolbarClick && SatelliteHit(p)) CreateSatellite();
+        else if(toolbarClick && p.Y<Header && p.X>W-45) SetDrawer(true);
         else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen) return; SetScroll(scroll-e.Delta/3); }
