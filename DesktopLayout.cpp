@@ -11,6 +11,26 @@
 
 using Microsoft::WRL::ComPtr;
 
+static HHOOK drawerHook;
+static HWND drawerOwner;
+static LRESULT CALLBACK WatchDrawerClick(int code,WPARAM message,LPARAM data) {
+    if(code==HC_ACTION && (message==WM_LBUTTONDOWN || message==WM_RBUTTONDOWN ||
+        message==WM_MBUTTONDOWN || message==WM_XBUTTONDOWN)) {
+        auto event=reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+        if(WindowFromPoint(event->pt)!=drawerOwner) PostMessageW(drawerOwner,WM_APP+41,0,0);
+    }
+    return CallNextHookEx(nullptr,code,message,data);
+}
+
+extern "C" __declspec(dllexport) void WINAPI WatchDrawer(HWND owner) {
+    if(drawerHook) {
+        UnhookWindowsHookEx(drawerHook);
+        drawerHook=nullptr;
+    }
+    drawerOwner=owner;
+    if(owner) drawerHook=SetWindowsHookExW(WH_MOUSE_LL,WatchDrawerClick,nullptr,0);
+}
+
 class ShelfDragSource final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDropSource> {
 public:

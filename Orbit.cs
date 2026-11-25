@@ -117,7 +117,7 @@ sealed partial class Shelf : Form
         float dpi=GetDpiForWindow(Handle)/96f;
         scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/W,area.Height*.43f/H)));
         int w=(int)Math.Round(W*scale),h=(int)Math.Round(H*scale);
-        int gap=(int)Math.Round(12*dpi);
+        int gap=(int)Math.Round(12*dpi-(composition?ShadowInset*scale:0));
         var target=new Rectangle(area.Right-gap-w,area.Top+gap,w,h);
         var host=DesktopHost();
         if(host==IntPtr.Zero) return;

@@ -13,8 +13,8 @@ sealed partial class Shelf
     static readonly string[] themeLabels={"日间","夜间"};
     bool drawerOpen;
     int drawerHover=-1;
-
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("OrbitLayout.dll")] static extern void WatchDrawer(IntPtr owner);
     void InitializeDrawer() {
         drawerTimer.Tick+=delegate {
             bool outside=!ClientRectangle.Contains(PointToClient(Cursor.Position));
@@ -25,6 +25,7 @@ sealed partial class Shelf
     void SetDrawer(bool open) {
         if(drawerOpen==open) return;
         drawerOpen=open; drawerHover=-1; hover=null; tip.SetToolTip(this,null);
+        WatchDrawer(open?Handle:IntPtr.Zero);
         drawerTimer.Enabled=open; Invalidate();
     }
     void ChooseTheme(string value) {
@@ -55,12 +56,19 @@ sealed partial class Shelf
         if(action==3) Close();
     }
     void DrawDrawer(Graphics g) {
-        using(var veil=new SolidBrush(Color.FromArgb(Blend(48,24),8,12,17))) g.FillRectangle(veil,5,Header,W-5,H-Header);
-        using(var shadow=Rounded(new RectangleF(188,52,224,130),12))
-        using(var shade=new SolidBrush(Color.FromArgb(36,0,0,0))) g.FillPath(shade,shadow);
+        using(var veil=new LinearGradientBrush(new Rectangle(0,Header,W,H-Header),
+            Color.FromArgb(Blend(20,9),8,12,17),Color.FromArgb(Blend(38,18),8,12,17),LinearGradientMode.Vertical))
+            g.FillRectangle(veil,0,Header,W,H-Header);
+        const int padding=10;
+        if(drawerShadow==null)
+            drawerShadow=SoftShadow(drawerBounds.Width+padding*2,drawerBounds.Height+padding*2,
+                new RectangleF(padding,padding,drawerBounds.Width,drawerBounds.Height),10,2,8,47);
+        var shadow=drawerBounds; shadow.Inflate(padding,padding);
+        g.DrawImage(drawerShadow,shadow);
         using(var outline=Rounded(drawerBounds,10))
-        using(var surfaceBrush=new SolidBrush(ThemeColor(0x2b2f35,0xf5f8fa)))
-        using(var edge=new Pen(Color.FromArgb(42,LineColor),1/scale)) {
+        using(var surfaceBrush=new LinearGradientBrush(drawerBounds,ThemeColor(0x30353c,0xf9fbfc),
+            ThemeColor(0x292d33,0xf0f4f7),LinearGradientMode.Vertical))
+        using(var edge=new Pen(Color.FromArgb(29,LineColor),1/scale)) {
             g.FillPath(surfaceBrush,outline); g.DrawPath(edge,outline);
         }
         TextLine(g,"颜色模式","Microsoft YaHei UI",11.5f,Muted,new RectangleF(204,55,160,17),StringAlignment.Near);

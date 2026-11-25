@@ -33,6 +33,8 @@ sealed partial class Shelf
     Entry fading;
     float itemAlpha,menuAlpha,oldMenuAlpha;
     Bitmap surface;
+    Bitmap panelShadow,drawerShadow;
+    const int ShadowInset=6;
     [DllImport("OrbitLayout.dll")] static extern bool PresentSurface(IntPtr hwnd,int w,int h,IntPtr pixels,int stride);
 
     void InitializeAppearance() {
@@ -108,7 +110,28 @@ sealed partial class Shelf
     }
     void DisposeAppearance() {
         ready=false;
+        if(drawerOpen) WatchDrawer(IntPtr.Zero);
         drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose(); if(surface!=null) surface.Dispose();
+        if(panelShadow!=null) panelShadow.Dispose();
+        if(drawerShadow!=null) drawerShadow.Dispose();
+    }
+    // Cache a rounded-rectangle distance field, sampled at twice the logical size.
+    static Bitmap SoftShadow(int width,int height,RectangleF face,float radius,float offset,float softness,int opacity) {
+        var bitmap=new Bitmap(width*2,height*2,PixelFormat.Format32bppPArgb);
+        var pixels=new int[bitmap.Width*bitmap.Height];
+        float halfWidth=face.Width/2,halfHeight=face.Height/2;
+        for(int y=0;y<bitmap.Height;y++) for(int x=0;x<bitmap.Width;x++) {
+            float dx=Math.Abs((x+.5f)/2-face.Left-halfWidth)-halfWidth+radius;
+            float dy=Math.Abs((y+.5f)/2-face.Top-halfHeight-offset)-halfHeight+radius;
+            float a=Math.Max(dx,0),b=Math.Max(dy,0);
+            double distance=Math.Sqrt(a*a+b*b)+Math.Min(Math.Max(dx,dy),0)-radius;
+            double t=Math.Max(0,Math.Min(1,distance/softness));
+            pixels[y*bitmap.Width+x]=(int)Math.Round(opacity*(1-t)*(1-t))<<24;
+        }
+        var data=bitmap.LockBits(new Rectangle(Point.Empty,bitmap.Size),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+        try { Marshal.Copy(pixels,0,data.Scan0,pixels.Length); }
+        finally { bitmap.UnlockBits(data); }
+        return bitmap;
     }
     static GraphicsPath Rounded(RectangleF rect,float radius) {
         var path=new GraphicsPath();
@@ -133,6 +156,7 @@ sealed partial class Shelf
     }
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
+        if(m.Msg==0x8029) { SetDrawer(false); return; }
         if(ready && composition && m.Msg==0x000f) {
             ValidateRect(Handle,IntPtr.Zero); QueueFrame(); return;
         }
@@ -154,7 +178,7 @@ sealed partial class Shelf
             finally { surface.UnlockBits(data); }
             if(!ok) {
                 composition=false; SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
-                maskVisible=null; UpdateMask(!obstructed);
+                DockCorner(); maskVisible=null; UpdateMask(!obstructed);
             }
         }));
     }
@@ -170,15 +194,18 @@ sealed partial class Shelf
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-        var face=RectangleF.FromLTRB(composed?4:0,0.5f/scale,ClientSize.Width/scale-0.5f/scale,ClientSize.Height/scale-(composed?5:0.5f/scale));
-        if(composed) for(int i=4;i>=1;i--) {
-            var shadow=face; shadow.Offset(-i*.45f,i*.75f); shadow.Inflate(i*.6f,i*.6f);
-            using(var outline=Rounded(shadow,8+i*.5f))
-            using(var brush=new SolidBrush(Color.FromArgb(9,0,0,0))) g.FillPath(brush,outline);
+        var face=new RectangleF(0,0,ClientSize.Width/scale,ClientSize.Height/scale);
+        if(composed) {
+            face.Inflate(-ShadowInset,-ShadowInset);
+            if(panelShadow==null)
+                panelShadow=SoftShadow(W,H,new RectangleF(6,6,W-12,H-12),8,1,5,42);
+            g.DrawImage(panelShadow,new RectangleF(0,0,W,H));
         }
         using(var outline=Rounded(face,8))
-        using(var fill=new SolidBrush(Color.FromArgb(composed?Blend(224,230):255,PanelColor)))
-        using(var border=new Pen(Color.FromArgb(dragging?170:42,dragging?Ice:LineColor),1/scale)) {
+        using(var fill=new LinearGradientBrush(face,
+            Color.FromArgb(composed?Blend(224,230):255,ThemeColor(0x282c32,0xf9fbfc)),
+            Color.FromArgb(composed?Blend(224,230):255,PanelColor),LinearGradientMode.Vertical))
+        using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
             DrawContents(g);
@@ -246,7 +273,7 @@ sealed partial class Shelf
             float view=H-Header-13,extent=view+MaxScroll();
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {
                 pen.StartCap=pen.EndCap=LineCap.Round;
-                g.DrawLine(pen,W-6,Header+3+view*scroll/extent,W-6,Header+3+view*(scroll+view)/extent);
+                g.DrawLine(pen,W-10,Header+3+view*scroll/extent,W-10,Header+3+view*(scroll+view)/extent);
             }
         }
     }
