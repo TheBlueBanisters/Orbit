@@ -335,7 +335,13 @@ sealed partial class Shelf : Form
         base.OnMouseDown(e);
         if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
         if(NotebookActive) return;
-        if(e.Button==MouseButtons.Left) toolbarPressed=Logical(e.Location).Y<Header;
+        if(e.Button==MouseButtons.Left) {
+            var point=Logical(e.Location);
+            brandPressed=!drawerOpen && ResizeHit(e.Location)==ResizeEdge.None && BrandHit(point);
+            toolbarPressed=!brandPressed && point.Y<Header;
+            if(brandPressed) { tip.Hide(this); Invalidate(); return; }
+            brandTaps.Clear();
+        }
         if(drawerOpen) return;
         if(e.Button!=MouseButtons.Left || e.Clicks>1) return;
         var hit=Hit(e.Location);
@@ -357,6 +363,7 @@ sealed partial class Shelf : Form
                 dragPointer=new PointF(e.X/scale,e.Y/scale);
                 if(lift) {
                     motion.Stop(); fading=hover=null;
+                    ResetBrandInteraction();
                     menuAlpha=0; menuHover=organizeHover=satelliteHover=false;
                     ShowRecycler();
                 }
@@ -385,18 +392,26 @@ sealed partial class Shelf : Form
             } finally { exporting=null; dragging=false; EndRecycleGesture(); Invalidate(); }
             return;
         }
-        SetResizeHover(ResizeHit(e.Location));
+        var resize=ResizeHit(e.Location);
+        SetResizeHover(resize);
         var point=Logical(e.Location);
         bool overMenu=point.Y<Header && point.X>PanelWidth-45;
         bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
+        bool overBrand=resize==ResizeEdge.None && BrandHit(point);
         var hit=Hit(e.Location);
-        bool transition=hover!=hit || overMenu!=menuHover;
+        bool transition=hover!=hit || overMenu!=menuHover || overBrand!=brandHover;
+        if(overBrand!=brandHover) {
+            brandHover=overBrand;
+            if(!overBrand) brandTaps.Clear();
+            if(resize==ResizeEdge.None) Cursor=overBrand?Cursors.Hand:Cursors.Default;
+        }
         if(!transition && overSatellite==satelliteHover && overOrganize==organizeHover) return;
         satelliteHover=overSatellite; organizeHover=overOrganize;
         if(transition) {
             menuHover=overMenu; StartTransition(); hover=hit;
         }
-        string help=overOrganize?OrganizeHelp:overSatellite?"创建游离卫星":hit==null?null:hit.Path;
+        string help=overBrand?"三连击收回全部卫星":overOrganize?OrganizeHelp:
+            overSatellite?"创建游离卫星":hit==null?null:hit.Path;
         tip.SetToolTip(this,RecyclerVisible?null:help);
         Invalidate();
     }
@@ -418,8 +433,16 @@ sealed partial class Shelf : Form
                 NotebookReturnBox(PanelFace(composition)).Contains(Logical(e.Location))) FlipNotebook();
             return;
         }
+        bool logoClick=e.Button==MouseButtons.Left && brandPressed;
         bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
-        if(e.Button==MouseButtons.Left) toolbarPressed=false;
+        if(e.Button==MouseButtons.Left) brandPressed=toolbarPressed=false;
+        if(logoClick) {
+            if(!drawerOpen && BrandHit(Logical(e.Location))) {
+                if(brandTaps.Register()) RecallAllSatellites();
+            } else brandTaps.Clear();
+            Invalidate();
+            return;
+        }
         if(e.Button==MouseButtons.Left && held!=null) {
             var item=held;
             if(shelfDragging && !RecycleEscapeDown() && ClientRectangle.Contains(e.Location)) {
@@ -449,6 +472,9 @@ sealed partial class Shelf : Form
         base.OnMouseLeave(e);
         if(resizing==ResizeEdge.None) SetResizeHover(ResizeEdge.None);
         if(NotebookActive) { Cursor=Cursors.Default; Invalidate(); return; }
+        if(brandHover && resizeHover==ResizeEdge.None) Cursor=Cursors.Default;
+        brandHover=brandPressed=false;
+        brandTaps.Clear();
         satelliteHover=menuHover=organizeHover=false;
         StartTransition(); hover=null; tip.SetToolTip(this,null); Invalidate();
     }

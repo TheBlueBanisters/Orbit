@@ -84,6 +84,7 @@ sealed partial class Shelf
         resizeWork=Screen.PrimaryScreen.WorkingArea;
         proposedPanelSize=panelSize;
         toolbarPressed=false;
+        ResetBrandInteraction();
         tip.Hide(this);
         tip.SetToolTip(this,null);
         SetResizeHover(edge);

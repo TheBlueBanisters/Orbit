@@ -40,6 +40,8 @@ sealed partial class Shelf
         float controlDaylight=-1;
         public float Zoom { get; private set; }
         public Color Tone { get; private set; }
+        public SatelliteSchedule Schedule { get { return schedule; } }
+        public bool CanRecall { get { return Visible && !launching && !submitting && !IsDisposed && !Disposing; } }
         public string ReminderText { get { return input.Text.Trim(); } }
         Cursor StarPointer {
             get {
@@ -335,13 +337,25 @@ sealed partial class Shelf
             bool recall=click && targetPressed && onTarget && taps.Register();
             if(!click || !targetPressed || !onTarget) taps.Clear();
             StopDrag();
-            if(recall) {
-                submitting=true;
-                frames.Stop();
-                if(scheduleEditor!=null)
-                    scheduleEditor.RetractForRecall(FaceOnScreen,delegate { shelf.RecallComposer(this); });
-                else shelf.RecallComposer(this);
-            }
+            if(recall && CanRecall) shelf.RequestSatelliteRecall(schedule,BeginRecall);
+        }
+        public void BeginRecall() {
+            submitting=true;
+            if(Capture) Capture=false;
+            if(underlay!=null && underlay.Capture) underlay.Capture=false;
+            StopDrag();
+            frames.Stop();
+            var from=FaceOnScreen;
+            if(scheduleEditor!=null) scheduleEditor.RetractForRecall(from,delegate { BeginRecallFlight(from); });
+            else BeginRecallFlight(from);
+        }
+        void BeginRecallFlight(RectangleF from) {
+            if(IsDisposed || Disposing || shelf.shuttingDown) return;
+            shelf.FlySatellite(SatelliteMotion.Recall,Zoom,from,from,shelf.SatelliteOrigin(),Tone,null,
+                delegate { if(!IsDisposed && !Disposing) Close(); },null,this);
+            if(IsDisposed) return;
+            if(underlay!=null) underlay.Hide();
+            Hide();
         }
         void StopDrag() {
             if(!dragging) return;
@@ -918,6 +932,7 @@ sealed partial class Shelf
         Action<bool> arrived;
         readonly bool overdueRecall,completedRecall;
         bool fineTimer;
+        public bool IsRecall { get { return mode==SatelliteMotion.Recall; } }
 
         public SatelliteFlight(Shelf shelf,SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
             Form destination,SatelliteComposer draft) {
@@ -1162,8 +1177,8 @@ sealed partial class Shelf
         void Finish(bool reached) {
             frames.Stop();
             var done=arrived; arrived=null;
-            if(done!=null) done(reached);
             Dispose();
+            if(done!=null) done(reached);
         }
         protected override void Dispose(bool disposing) {
             if(disposing) {

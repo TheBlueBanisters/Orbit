@@ -63,6 +63,7 @@ sealed partial class Shelf
         if(!notebookOpen) FlushNotebook();
         SetDrawer(false);
         motion.Stop();
+        ResetBrandInteraction();
         toolbarPressed=menuHover=organizeHover=satelliteHover=false;
         menuAlpha=0; fading=hover=null;
         tip.Hide(this);

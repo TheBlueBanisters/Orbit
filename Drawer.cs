@@ -26,6 +26,7 @@ sealed partial class Shelf
     void SetDrawer(bool open) {
         if(drawerOpen==open) return;
         drawerOpen=open; drawerHover=-1; hover=null; tip.SetToolTip(this,null);
+        if(open) ResetBrandInteraction();
         WatchDrawer(open?Handle:IntPtr.Zero);
         drawerTimer.Enabled=open; Invalidate();
     }

@@ -31,7 +31,9 @@ sealed partial class Shelf
     bool? maskVisible;
     Size maskSize;
     Entry fading;
-    float itemAlpha,menuAlpha,oldMenuAlpha;
+    float itemAlpha,menuAlpha,oldMenuAlpha,brandLift,oldBrandLift;
+    bool brandHover,brandPressed;
+    readonly RecallTaps brandTaps=new RecallTaps();
     CapsuleLayer panelLayer;
     Bitmap panelBackdrop;
     Rectangle paintedGlyph,paintedDrag;
@@ -39,6 +41,7 @@ sealed partial class Shelf
     const int ShadowInset=6;
     const float HeaderMarkX=19, HeaderMarkSize=24, HeaderWordX=47, HeaderWordHeight=14;
     float brandCenter,wordmarkCenter;
+    float WordmarkWidth { get { return HeaderWordHeight*wordmark.Width/wordmark.Height; } }
 
     void InitializeAppearance() {
         brandCenter=VisibleVerticalCenter((Bitmap)brandMark);
@@ -67,6 +70,7 @@ sealed partial class Shelf
             float eased=1-(1-t)*(1-t);
             itemAlpha=hover!=null?eased:1-eased;
             menuAlpha=oldMenuAlpha+((menuHover?1:0)-oldMenuAlpha)*eased;
+            brandLift=Mix(oldBrandLift,brandHover?1:0,eased);
             if(t>=1) { motion.Stop(); fading=null; }
             Invalidate();
         };
@@ -122,9 +126,18 @@ sealed partial class Shelf
 
     void StartTransition() {
         if(!ready) return;
-        fading=hover; oldMenuAlpha=menuAlpha;
-        if(!SystemInformation.IsMenuAnimationEnabled) { motion.Stop(); itemAlpha=1; menuAlpha=menuHover?1:0; return; }
+        fading=hover; oldMenuAlpha=menuAlpha; oldBrandLift=brandLift;
+        if(!SystemInformation.IsMenuAnimationEnabled) {
+            motion.Stop(); itemAlpha=1; menuAlpha=menuHover?1:0; brandLift=brandHover?1:0;
+            return;
+        }
         elapsed.Restart(); motion.Start();
+    }
+    void ResetBrandInteraction() {
+        brandTaps.Clear();
+        brandHover=brandPressed=false;
+        oldBrandLift=brandLift=0;
+        if(Cursor==Cursors.Hand) Cursor=Cursors.Default;
     }
     void DisposeAppearance() {
         ready=false;
@@ -176,7 +189,10 @@ sealed partial class Shelf
         UpdateSatelliteButtonTimer();
         SyncNotebookEditor();
         if(unchanged) return;
-        if(!visible) Region=new Region(Rectangle.Empty);
+        if(!visible) {
+            ResetBrandInteraction();
+            Region=new Region(Rectangle.Empty);
+        }
         else if(composition) Region=null;
         else using(var outline=Rounded(new RectangleF(0,0,Width,Height),8*scale)) Region=new Region(outline);
         Invalidate();
@@ -187,6 +203,7 @@ sealed partial class Shelf
     }
     protected override void OnVisibleChanged(EventArgs e) {
         base.OnVisibleChanged(e);
+        if(!Visible) ResetBrandInteraction();
         UpdateSatelliteButtonTimer();
         SyncNotebookEditor();
     }
@@ -194,8 +211,9 @@ sealed partial class Shelf
     protected override void WndProc(ref Message m) {
         if(m.Msg==0x0021 && ((m.LParam.ToInt64()>>16)&0xffff)==0x0201 && !NotebookActive && !drawerOpen) {
             var position=PointToClient(System.Windows.Forms.Cursor.Position);
-            if(ClientRectangle.Contains(position) && SatelliteHit(Logical(position))) {
-                // Keep Explorer from taking focus before the satellite's editor is ready.
+            var point=Logical(position);
+            if(ClientRectangle.Contains(position) && (SatelliteHit(point) || BrandHit(point))) {
+                // Satellite controls on the inactive shelf receive the click without activating Explorer.
                 m.Result=new IntPtr(3); // MA_NOACTIVATE
                 return;
             }
@@ -402,10 +420,34 @@ sealed partial class Shelf
         using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale))
             g.DrawLine(separator,21,Header,PanelWidth-19,Header);
     }
-    void DrawContents(Graphics g,float mid,bool drawEffects) {
+    RectangleF BrandBounds(float mid) {
+        return RectangleF.FromLTRB(HeaderMarkX-7,mid-16,HeaderWordX+WordmarkWidth+7,mid+16);
+    }
+    bool BrandHit(Point p) {
+        return BrandBounds(HeaderCenter(composition?ShadowInset:0)).Contains(p);
+    }
+    void DrawBrand(Graphics g,float mid) {
+        float lift=brandPressed?brandLift*.36f:brandLift;
+        mid-=2*lift;
+        if(brandLift>0) {
+            var plate=BrandBounds(mid);
+            plate.Inflate(0,-2);
+            var shadow=plate; shadow.Inflate(2,2.5f); shadow.Offset(0,2);
+            using(var shape=Rounded(shadow,11))
+            using(var shade=new PathGradientBrush(shape) {
+                CenterColor=Color.FromArgb((int)(Blend(48,27)*lift),0,0,0),
+                SurroundColors=new[]{Color.FromArgb(0,0,0,0)}, FocusScales=new PointF(.8f,.3f)
+            }) g.FillPath(shade,shape);
+            using(var shape=Rounded(plate,9))
+            using(var fill=new LinearGradientBrush(plate,Alpha(LineColor,Mix(.10f,.039f,daylight)*brandLift),
+                Alpha(LineColor,Mix(.045f,.016f,daylight)*brandLift),LinearGradientMode.Vertical))
+            using(var rim=new Pen(Alpha(Ice,Mix(.24f,.14f,daylight)*brandLift),1/scale)) {
+                g.FillPath(fill,shape);
+                g.DrawPath(rim,shape);
+            }
+        }
         g.DrawImage(brandMark,new RectangleF(HeaderMarkX,mid-HeaderMarkSize*brandCenter,HeaderMarkSize,HeaderMarkSize));
-        var wordBounds=new RectangleF(HeaderWordX,mid-HeaderWordHeight*wordmarkCenter,
-            HeaderWordHeight*wordmark.Width/wordmark.Height,HeaderWordHeight);
+        var wordBounds=new RectangleF(HeaderWordX,mid-HeaderWordHeight*wordmarkCenter,WordmarkWidth,HeaderWordHeight);
         using(var tint=new ImageAttributes()) {
             if(daylight>0) {
                 // Keep the transparent letter contours and replace their ink color.
@@ -419,6 +461,9 @@ sealed partial class Shelf
             g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
+    }
+    void DrawContents(Graphics g,float mid,bool drawEffects) {
+        DrawBrand(g,mid);
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawEffects);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))
