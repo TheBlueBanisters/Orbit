@@ -739,17 +739,18 @@ sealed partial class Shelf
 
     sealed class SatelliteReceiver : Form
     {
-        const float ReceiverMs=465, AfterimageMs=760, VortexCloseMs=470;
+        const float ReceiverMs=465, AfterimageMs=760;
+        const float VortexOpenMs=180, VortexHoldMs=105, VortexCloseMs=470;
         readonly Shelf shelf;
         readonly Timer frames=new Timer { Interval=16 };
         readonly Stopwatch visibleFor=new Stopwatch(), sinceLanding=new Stopwatch(), buttonClock;
-        readonly Stopwatch vortexOpen=new Stopwatch(), vortexLanding=new Stopwatch();
+        readonly Stopwatch vortexClock=new Stopwatch(), vortexChange=new Stopwatch(), sinceSwallow=new Stopwatch();
         readonly CapsuleLayer layer;
         readonly Color panel,ink,edge;
         readonly Point position;
         readonly float impactReach;
-        int returning,overdueReturning;
-        bool received,swallowed;
+        int returning,vortexIncoming;
+        float vortexFrom;
         Color tone;
         public Point Origin { get; private set; }
         public float Zoom { get; private set; }
@@ -777,48 +778,53 @@ sealed partial class Shelf
             if(m.Msg==0x0084) { m.Result=new IntPtr(-1); return; }
             base.WndProc(ref m);
         }
-        public void WaitForSatellite(Color incoming,bool overdue) {
+        public void WaitForSatellite() {
             if(!layer.Available) { Dispose(); return; }
-            if(overdue) {
-                if(overdueReturning==0) { vortexLanding.Reset(); swallowed=false; }
-                vortexOpen.Start();
-                overdueReturning++;
-            } else {
-                if(returning==0) { sinceLanding.Reset(); received=false; tone=incoming; }
-                returning++;
-            }
+            returning++;
             if(Visible) return;
             visibleFor.Restart();
             if(!Render()) { Dispose(); return; }
             Show(); frames.Start();
         }
-        public void Receive(Color arriving,bool reached,bool overdue) {
-            if(overdue) {
-                if(overdueReturning>0) overdueReturning--;
-                swallowed=reached;
-                vortexLanding.Restart();
-                return;
+        float VortexOpacity {
+            get {
+                if(!vortexChange.IsRunning) return 0;
+                float ms=(float)vortexChange.Elapsed.TotalMilliseconds;
+                if(vortexIncoming>0) return Mix(vortexFrom,1,Smooth(Fraction(ms/VortexOpenMs)));
+                return vortexFrom*(1-Smooth(Fraction((ms-VortexHoldMs)/(VortexCloseMs-VortexHoldMs))));
             }
-            if(returning>0) returning--;
-            if(vortexOpen.IsRunning) { sinceLanding.Reset(); received=false; return; }
-            if(reached || returning==0) {
-                tone=arriving; received=reached;
+        }
+        public void OpenVortex() {
+            if(vortexIncoming==0) {
+                vortexFrom=VortexOpacity;
+                vortexChange.Restart();
+                vortexClock.Start();
+            }
+            vortexIncoming++;
+        }
+        public void Receive(Color arriving,bool reached,bool vortexPrepared) {
+            returning--;
+            if(vortexPrepared) {
+                float opacity=VortexOpacity;
+                if(--vortexIncoming==0) {
+                    vortexFrom=opacity;
+                    vortexChange.Restart();
+                }
+                if(reached) sinceSwallow.Restart();
+            } else if(reached) {
+                tone=arriving;
                 sinceLanding.Restart();
             }
         }
         bool Render() {
             if(!shelf.ready) return false;
-            if(vortexOpen.IsRunning) {
-                float swallowedFor=(float)vortexLanding.Elapsed.TotalMilliseconds;
-                if(overdueReturning>0 || swallowedFor<VortexCloseMs) return RenderVortex(swallowedFor);
-                vortexOpen.Reset();
-            }
-            float landing=(float)sinceLanding.Elapsed.TotalMilliseconds;
-            if(returning==0 && (!sinceLanding.IsRunning || landing>=(received?AfterimageMs:ReceiverMs))) return false;
+            float landing=sinceLanding.IsRunning?(float)sinceLanding.Elapsed.TotalMilliseconds:AfterimageMs;
+            float vortex=VortexOpacity;
+            if(returning==0 && landing>=AfterimageMs && vortex<=0) return false;
             float appearance=Smooth(Fraction((float)visibleFor.Elapsed.TotalMilliseconds/115));
-            float fade=appearance;
+            float fade=appearance*(1-vortex);
             if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
-            float echo=received?1-Smooth(Fraction(landing/340)):0;
+            float echo=1-Smooth(Fraction(landing/340));
             Color accent=SatelliteLook.OrbitColor(tone);
             Color surfaceColor=Color.FromArgb((int)Mix(panel.R,34,.58f*echo),
                 (int)Mix(panel.G,40,.58f*echo),(int)Mix(panel.B,47,.58f*echo));
@@ -839,26 +845,21 @@ sealed partial class Shelf
                         g.FillEllipse(inner,center.X-10,center.Y-10,20,20);
                 }
                 PaintSatelliteGlyph(g,center,buttonClock.Elapsed.TotalSeconds,Alpha(ink,fade),
-                    Alpha(received?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
+                    Alpha(echo>0?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
             }
-            if(received && landing<AfterimageMs) PaintImpact(g,center,accent,landing,appearance,impactReach);
+            if(vortex>0) PaintVortex(g,center,vortex);
+            if(landing<AfterimageMs) PaintImpact(g,center,accent,landing,appearance*(1-vortex),impactReach);
             return layer.Present(Handle,position);
         }
-        bool RenderVortex(float milliseconds) {
-            double seconds=vortexOpen.Elapsed.TotalSeconds;
-            float alpha=Smooth(Fraction((float)seconds/.18f));
-            if(overdueReturning==0) alpha*=1-Smooth(Fraction((milliseconds-105)/(VortexCloseMs-105)));
-            float pull=swallowed?1-Smooth(Fraction(milliseconds/285)):0;
-            var g=layer.Graphics;
-            g.Clear(Color.Transparent); SatelliteLook.Setup(g,Zoom);
-            var center=new PointF(ClientSize.Width/(2*Zoom),ClientSize.Height/(2*Zoom));
+        void PaintVortex(Graphics g,PointF center,float alpha) {
+            float elapsed=sinceSwallow.IsRunning?(float)sinceSwallow.Elapsed.TotalMilliseconds:VortexCloseMs;
+            float pull=1-Smooth(Fraction(elapsed/285));
             using(var plate=Rounded(Centered(new SizeF(31,30),center),9))
             using(var brush=new SolidBrush(Alpha(panel,alpha*.94f))) g.FillPath(brush,plate);
-            double flow=seconds*1.16;
+            double flow=vortexClock.Elapsed.TotalSeconds*1.16;
             shelf.PaintNebula(g,center,alpha,pull,true,flow);
             shelf.PaintDust(g,center,alpha*.82f,pull,flow);
-            if(swallowed) shelf.PaintIntakeSurge(g,center,2.8,milliseconds,SatelliteLook.WarningTone);
-            return layer.Present(Handle,position);
+            if(elapsed<VortexCloseMs) shelf.PaintIntakeSurge(g,center,2.8,elapsed,SatelliteLook.WarningTone);
         }
         static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach) {
             float bloom=Smooth(Fraction((milliseconds+17)/51))*appearance;
@@ -912,6 +913,7 @@ sealed partial class Shelf
     {
         const int LaunchFoldMs=125,TravelMs=510,ExpandWidthMs=187,ExpandMs=225;
         const int DeployFoldMs=100,DeployMs=220,DeployOpenMs=168,CollapseMs=190,ReturnMs=535;
+        const int RecallMs=CollapseMs+ReturnMs, RecallOverlapMs=265, VortexLeadMs=205;
         const float MeteorReach=390, MeteorHistory=.65f;
         readonly Shelf shelf;
         readonly SatelliteMotion mode;
@@ -930,9 +932,13 @@ sealed partial class Shelf
         readonly Stopwatch clock=new Stopwatch();
         readonly CapsuleLayer layer;
         Action<bool> arrived;
+        Action prepareVortex;
         readonly bool overdueRecall,completedRecall;
         bool fineTimer;
-        public bool IsRecall { get { return mode==SatelliteMotion.Recall; } }
+        public SatelliteSchedule RecallSchedule {
+            get { return mode!=SatelliteMotion.Recall?null:reminder!=null?reminder.Schedule:draft.Schedule; }
+        }
+        public bool CanHandOff { get; private set; }
 
         public SatelliteFlight(Shelf shelf,SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
             Form destination,SatelliteComposer draft) {
@@ -974,8 +980,9 @@ sealed partial class Shelf
             if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
             base.WndProc(ref m);
         }
-        public void Start(Action<bool> finish) {
+        public void Start(Action<bool> finish,Action onWarningApproach) {
             arrived=finish;
+            prepareVortex=onWarningApproach;
             if(!layer.Available) { Finish(false); return; }
             RenderFrame();
             if(IsDisposed) return;
@@ -1026,6 +1033,14 @@ sealed partial class Shelf
                     done=landed>=ExpandMs;
                     break;
                 case SatelliteMotion.Recall:
+                    if(!CanHandOff && ms>=RecallMs-RecallOverlapMs) {
+                        CanHandOff=true;
+                        shelf.QueueNextSatelliteRecall();
+                    }
+                    if(prepareVortex!=null && ms>=RecallMs-VortexLeadMs) {
+                        var open=prepareVortex; prepareVortex=null;
+                        open();
+                    }
                     float collapse=Smooth(Fraction(ms/CollapseMs));
                     orbitOpen=1-Smooth(Fraction(ms/(CollapseMs-22)));
                     travel=Fraction((ms-CollapseMs)/ReturnMs);
@@ -1036,7 +1051,7 @@ sealed partial class Shelf
                     contentAlpha=1-Smooth(Fraction(collapse/.58f));
                     shellAlpha=1-Smooth(Fraction((collapse-.45f)/.55f));
                     coreScale=Mix(1,.32f,Smooth(travel));
-                    done=ms>=CollapseMs+ReturnMs;
+                    done=ms>=RecallMs;
                     break;
                 default:
                     float shift=ms-DeployFoldMs;
