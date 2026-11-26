@@ -37,6 +37,7 @@ sealed partial class Shelf
     Rectangle paintedGlyph,paintedDrag;
     Bitmap panelShadow,drawerShadow;
     const int ShadowInset=6;
+    const float HeaderMarkX=19, HeaderMarkSize=24, HeaderWordX=47, HeaderWordHeight=14;
     float brandCenter,wordmarkCenter;
 
     void InitializeAppearance() {
@@ -334,7 +335,7 @@ sealed partial class Shelf
         if(composed) DrawPanelShadow(g);
         using(var outline=Rounded(face,8))
         using(var fill=new LinearGradientBrush(face,
-            Color.FromArgb(composed?Blend(224,230):255,ThemeColor(0x282c32,0xf9fbfc)),
+            Color.FromArgb(composed?Blend(224,230):255,showNotebook && !composed?PanelColor:ThemeColor(0x282c32,0xf9fbfc)),
             Color.FromArgb(composed?Blend(224,230):255,PanelColor),LinearGradientMode.Vertical))
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
@@ -345,6 +346,24 @@ sealed partial class Shelf
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
+    }
+    static void TintNativeTextMask(Bitmap bitmap,int[] pixels,Color ink) {
+        var bits=bitmap.LockBits(new Rectangle(Point.Empty,bitmap.Size),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+        try {
+            Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
+            for(int i=0;i<pixels.Length;i++) {
+                int pixel=pixels[i];
+                if((pixel&0x00ff00)!=0) {
+                    // Preserve the native selection palette outside the magenta text mask.
+                    pixels[i]=pixel|unchecked((int)0xff000000);
+                    continue;
+                }
+                int red=(pixel>>16)&255,blue=pixel&255;
+                int alpha=255-(red+blue+1)/2;
+                pixels[i]=(alpha<<24)|((ink.R*alpha/255)<<16)|((ink.G*alpha/255)<<8)|(ink.B*alpha/255);
+            }
+            Marshal.Copy(pixels,0,bits.Scan0,pixels.Length);
+        } finally { bitmap.UnlockBits(bits); }
     }
     static float HeaderCenter(float top) { return (top+Header)/2f+2; }
     static void HeaderLabel(Graphics g,string text,string family,float size,Color color,float x,float centerY) {
@@ -371,11 +390,14 @@ sealed partial class Shelf
         }
         HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid);
     }
+    void DrawHeaderDivider(Graphics g) {
+        using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale))
+            g.DrawLine(separator,21,Header,PanelWidth-19,Header);
+    }
     void DrawContents(Graphics g,float mid,bool drawEffects) {
-        const float brandHeight=24;
-        g.DrawImage(brandMark,new RectangleF(19,mid-brandHeight*brandCenter,brandHeight,brandHeight));
-        const float wordHeight=14;
-        var wordBounds=new RectangleF(47,mid-wordHeight*wordmarkCenter,wordHeight*wordmark.Width/wordmark.Height,wordHeight);
+        g.DrawImage(brandMark,new RectangleF(HeaderMarkX,mid-HeaderMarkSize*brandCenter,HeaderMarkSize,HeaderMarkSize));
+        var wordBounds=new RectangleF(HeaderWordX,mid-HeaderWordHeight*wordmarkCenter,
+            HeaderWordHeight*wordmark.Width/wordmark.Height,HeaderWordHeight);
         using(var tint=new ImageAttributes()) {
             if(daylight>0) {
                 // Keep the transparent letter contours and replace their ink color.
@@ -394,7 +416,7 @@ sealed partial class Shelf
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,PanelWidth-37+i*5,mid-1,2,2);
-        using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale)) g.DrawLine(separator,21,Header,PanelWidth-19,Header);
+        DrawHeaderDivider(g);
         if(items.Count==0 && !drawerOpen) {
             var placeholder=g.Save();
             g.TranslateTransform((PanelWidth-DefaultPanelWidth)*.5f,(PanelHeight-DefaultPanelHeight)*.5f);

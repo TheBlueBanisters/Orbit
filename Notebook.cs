@@ -23,7 +23,8 @@ sealed partial class Shelf
 
     string NotebookFile { get { return Path.Combine(Path.GetDirectoryName(file),"notes.txt"); } }
     bool NotebookActive { get { return notebookOpen || notebookMotion.Enabled; } }
-    Color NotebookPaper { get { return ThemeColor(0x23282e,0xf3f7fa); } }
+    Color NotebookInk { get { return ThemeColor(0xe6edf0,0x2b3740); } }
+    Color NotebookCueInk { get { return ThemeColor(0x98a4ae,0x54626e); } }
 
     void InitializeNotebook() {
         notebook=new NotebookEditor(this) { Visible=false,AccessibleName=NotebookTitle };
@@ -131,59 +132,74 @@ sealed partial class Shelf
             if(notebookScale!=scale) {
                 var prior=notebookFont;
                 notebookScale=scale;
-                notebookFont=new Font("Microsoft YaHei UI",14*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+                notebookFont=SatelliteLook.MakeTitleFont(15.5f*scale);
                 notebook.Font=notebookFont;
                 if(prior!=null) prior.Dispose();
             }
-            notebook.BackColor=NotebookPaper;
-            notebook.ForeColor=Ink;
+            notebook.SetInk(NotebookInk,composition);
             notebook.Bounds=PanelPixels(NotebookTextBounds(PanelFace(composition)));
             if(composition) notebook.PrepareLayerSurface();
         }
         if(notebook.Visible!=show) notebook.Visible=show;
     }
-    RectangleF NotebookWell(RectangleF face) {
-        return RectangleF.FromLTRB(face.Left+14,Header+5,face.Right-14,face.Bottom-13);
-    }
     RectangleF NotebookTextBounds(RectangleF face) {
-        var paper=NotebookWell(face);
-        return RectangleF.FromLTRB(paper.Left+10,paper.Top+9,paper.Right-14,paper.Bottom-8);
+        return RectangleF.FromLTRB(21,Header+13,face.Right-25,face.Bottom-15);
     }
     RectangleF NotebookReturnBox(RectangleF face) {
         return new RectangleF(face.Right-39,HeaderCenter(face.Top)-13,27,26);
     }
+    void DrawNotesWordmark(Graphics g,float mid) {
+        var state=g.Save();
+        g.TranslateTransform(HeaderWordX,mid-HeaderWordHeight/2);
+        using(var pen=new Pen(WordmarkInk,3f) {
+            StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
+        })
+        using(var strokes=new GraphicsPath()) {
+            g.DrawLines(pen,new[]{new PointF(1.6f,12.35f),new PointF(1.6f,1.65f),
+                new PointF(9.7f,12.35f),new PointF(9.7f,1.65f)});
+            g.DrawEllipse(pen,14.3f,5.5f,6.45f,6.85f);
+            strokes.AddLine(25.6f,2.8f,25.6f,9.45f);
+            strokes.AddBezier(25.6f,9.45f,25.6f,11.7f,26.8f,12.45f,29.7f,12.4f);
+            g.DrawPath(pen,strokes);
+            g.DrawLine(pen,24.05f,5.55f,29.8f,5.55f);
+            strokes.Reset();
+            strokes.AddBezier(39.25f,11.55f,36.9f,13.6f,32.9f,12.6f,32.9f,9f);
+            strokes.AddBezier(32.9f,9f,32.9f,4.6f,39.75f,4.25f,39.75f,8.8f);
+            strokes.AddLine(39.75f,8.8f,33.15f,8.8f);
+            g.DrawPath(pen,strokes);
+            strokes.Reset();
+            strokes.AddBezier(49.4f,6.05f,47.15f,4.65f,43.9f,5.65f,44.2f,7.35f);
+            strokes.AddBezier(44.2f,7.35f,44.4f,9.2f,49.3f,8.4f,49.3f,10.6f);
+            strokes.AddBezier(49.3f,10.6f,49.3f,12.65f,46.1f,13.35f,44f,11.8f);
+            g.DrawPath(pen,strokes);
+        }
+        g.Restore(state);
+    }
     void DrawNotebook(Graphics g,RectangleF face,bool composed) {
-        float mid=HeaderCenter(face.Top), x=face.Left+19;
+        float mid=HeaderCenter(face.Top), x=HeaderMarkX+HeaderMarkSize*.5f-6;
         using(var icon=new Pen(Ice,1.25f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
             using(var outline=Rounded(new RectangleF(x,mid-7,12,14),2)) g.DrawPath(icon,outline);
             g.DrawLine(icon,x+3,mid-2,x+9,mid-2);
             g.DrawLine(icon,x+3,mid+2,x+8,mid+2);
         }
-        HeaderLabel(g,NotebookTitle,"Segoe UI",15,Ink,x+21,mid);
+        DrawNotesWordmark(g,mid);
         var back=NotebookReturnBox(face);
         var center=Center(back);
-        using(var shape=Rounded(back,7))
-        using(var fill=new SolidBrush(Color.FromArgb(Cursor==Cursors.Hand?24:12,LineColor)))
+        if(Cursor==Cursors.Hand) using(var shape=Rounded(back,7))
+        using(var fill=new SolidBrush(Color.FromArgb(24,LineColor))) g.FillPath(fill,shape);
         using(var pen=new Pen(Ink,1.3f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
-            g.FillPath(fill,shape);
             g.DrawLine(pen,center.X-4,center.Y,center.X+5,center.Y);
             g.DrawLines(pen,new[]{new PointF(center.X,center.Y-4),new PointF(center.X-4,center.Y),new PointF(center.X,center.Y+4)});
         }
-        var paper=NotebookWell(face);
-        using(var shape=Rounded(paper,7))
-        using(var fill=new SolidBrush(NotebookPaper))
-        using(var edge=new Pen(Color.FromArgb(24,LineColor),1/scale)) {
-            g.FillPath(fill,shape);
-            g.DrawPath(edge,shape);
-        }
+        DrawHeaderDivider(g);
         if(composed && notebook.IsHandleCreated) notebook.PaintNotebook(g,scale);
-        if(notebook.IsHandleCreated) DrawNotebookScroll(g,paper);
+        if(notebook.IsHandleCreated) DrawNotebookScroll(g,NotebookTextBounds(face));
     }
-    void DrawNotebookScroll(Graphics g,RectangleF paper) {
+    void DrawNotebookScroll(Graphics g,RectangleF body) {
         int first,total,page;
         notebook.ReadScroll(out first,out total,out page);
         if(total<=page) return;
-        var rail=RectangleF.FromLTRB(paper.Right-7,paper.Top+9,paper.Right-5,paper.Bottom-9);
+        var rail=new RectangleF(body.Right+9,body.Top+1,2,body.Height-2);
         float length=Math.Max(12,rail.Height*page/total);
         float offset=(rail.Height-length)*Fraction(first/(float)(total-page));
         using(var track=Rounded(rail,1))
@@ -207,8 +223,12 @@ sealed partial class Shelf
         readonly Timer blink=new Timer { Interval=100 };
         readonly Stopwatch focusClock=new Stopwatch();
         readonly uint blinkPeriod=GetCaretBlinkTime();
+        const string Cue="写点什么…";
+        static readonly Color MaskBackground=Color.Magenta;
         Bitmap printed;
-        bool dirty=true,paintedCaret,composing;
+        int[] pixels;
+        Color ink;
+        bool inline,dirty=true,paintedCaret,composing;
         int wheelRemainder;
         [DllImport("user32.dll")] static extern bool GetCaretPos(out Point point);
         [DllImport("user32.dll")] static extern uint GetCaretBlinkTime();
@@ -222,6 +242,13 @@ sealed partial class Shelf
             blink.Tick+=delegate { if(paintedCaret!=ShowCaret) shelf.Invalidate(); };
         }
         public void PrepareLayerSurface() { if(!IsHandleCreated) CreateHandle(); }
+        public void SetInk(Color color,bool composed) {
+            var background=composed?MaskBackground:shelf.PanelColor;
+            if(color==ink && composed==inline && BackColor==background) return;
+            ink=color; inline=composed;
+            BackColor=background; ForeColor=composed?Color.Black:color;
+            dirty=true;
+        }
         bool ShowCaret {
             get {
                 return Visible && Focused && SelectionLength==0 && (blinkPeriod==0 || blinkPeriod==uint.MaxValue ||
@@ -235,30 +262,44 @@ sealed partial class Shelf
         }
         public void PaintNotebook(Graphics g,float scale) {
             if(ClientSize.Width<=0 || ClientSize.Height<=0) return;
-            if(printed==null || printed.Size!=ClientSize) {
-                if(printed!=null) printed.Dispose();
-                printed=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppRgb);
-                dirty=true;
-            }
-            if(dirty) {
-                using(var local=Graphics.FromImage(printed)) {
-                    local.Clear(BackColor);
-                    var dc=local.GetHdc();
-                    try { SendMessage(Handle,0x0318,dc,new IntPtr(0x0c)); }
-                    finally { local.ReleaseHdc(dc); }
-                }
-                dirty=false;
-            }
             var target=new RectangleF(Left/scale,Top/scale,Width/scale,Height/scale);
-            g.DrawImage(printed,target);
+            if(TextLength>0 || composing) {
+                UpdatePrintedText();
+                g.DrawImage(printed,target);
+            } else {
+                var state=g.Save();
+                g.TranslateTransform(target.X,target.Y);
+                g.ScaleTransform(1/scale,1/scale);
+                using(var brush=new SolidBrush(shelf.NotebookCueInk))
+                using(var format=new StringFormat(StringFormatFlags.NoWrap) { LineAlignment=StringAlignment.Center })
+                    g.DrawString(Cue,Font,brush,new RectangleF(2,0,ClientSize.Width-2,Font.Height),format);
+                g.Restore(state);
+            }
             paintedCaret=ShowCaret;
             Point caret;
             if(paintedCaret && GetCaretPos(out caret)) {
                 var pixel=Rectangle.Intersect(ClientRectangle,new Rectangle(caret,
                     new Size(Math.Max(1,SystemInformation.CaretWidth),Font.Height)));
-                using(var pen=new SolidBrush(ForeColor))
+                using(var pen=new SolidBrush(ink))
                     g.FillRectangle(pen,target.X+pixel.X/scale,target.Y+pixel.Y/scale,pixel.Width/scale,pixel.Height/scale);
             }
+        }
+        void UpdatePrintedText() {
+            if(printed==null || printed.Size!=ClientSize) {
+                if(printed!=null) printed.Dispose();
+                printed=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppPArgb);
+                pixels=new int[printed.Width*printed.Height];
+                dirty=true;
+            }
+            if(!dirty) return;
+            using(var local=Graphics.FromImage(printed)) {
+                local.Clear(MaskBackground);
+                var dc=local.GetHdc();
+                try { SendMessage(Handle,0x0318,dc,new IntPtr(0x0c)); }
+                finally { local.ReleaseHdc(dc); }
+            }
+            TintNativeTextMask(printed,pixels,ink);
+            dirty=false;
         }
         protected override void OnTextChanged(EventArgs e) {
             base.OnTextChanged(e);
@@ -299,6 +340,10 @@ sealed partial class Shelf
                     if(Capture) InvalidateText();
                     break;
             }
+            if(m.Msg==0x000f && !inline && !composing && TextLength==0)
+                using(var g=Graphics.FromHwnd(Handle))
+                    TextRenderer.DrawText(g,Cue,Font,new Rectangle(2,0,ClientSize.Width-2,Font.Height),shelf.NotebookCueInk,
+                        TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
         }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);

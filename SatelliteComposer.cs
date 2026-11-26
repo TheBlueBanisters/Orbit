@@ -121,7 +121,7 @@ sealed partial class Shelf
             var now=DateTimeOffset.Now;
             if(schedule.DeadlinePassed(now)) {
                 OpenScheduleEditor();
-                scheduleEditor.ShowError("截止时间已过，请重新选择");
+                scheduleEditor.ShowError("截止已过，请重新选择");
                 return;
             }
             submitting=true;
@@ -485,23 +485,7 @@ sealed partial class Shelf
                     try { SendMessage(Handle,PrintClient,dc,new IntPtr(0x0c)); }
                     finally { g.ReleaseHdc(dc); }
                 }
-                var bits=glyphs.LockBits(ClientRectangle,ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
-                try {
-                    Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
-                    for(int i=0;i<pixels.Length;i++) {
-                        int pixel=pixels[i];
-                        if((pixel&0x00ff00)!=0) {
-                            // Native selection colors are opaque and may contain colors outside the text mask.
-                            pixels[i]=pixel|unchecked((int)0xff000000);
-                        } else {
-                            // The black glyph attenuates the magenta background. Average subpixels into neutral coverage.
-                            int red=(pixel>>16)&255,blue=pixel&255;
-                            int alpha=255-(red+blue+1)/2;
-                            pixels[i]=(alpha<<24)|((ink.R*alpha/255)<<16)|((ink.G*alpha/255)<<8)|(ink.B*alpha/255);
-                        }
-                    }
-                    Marshal.Copy(pixels,0,bits.Scan0,pixels.Length);
-                } finally { glyphs.UnlockBits(bits); }
+                TintNativeTextMask(glyphs,pixels,ink);
                 glyphInk=ink; dirty=false;
             }
             protected override void Dispose(bool disposing) {

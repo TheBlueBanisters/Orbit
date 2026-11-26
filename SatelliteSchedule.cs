@@ -176,8 +176,10 @@ sealed partial class Shelf
 
     sealed class SatelliteScheduleEditor : Form
     {
-        const int LogicalWidth=216;
-        const float DeadlineRow=35, DurationRow=70;
+        const int LogicalWidth=306;
+        const float DeadlineRow=14, DurationRow=36, ControlHeight=24;
+        const float FieldX=176, FieldWidth=70, ConfirmX=253, ConfirmWidth=41;
+        const float PresetX=117, PresetWidth=56, PresetPitch=61;
         static readonly int[] Minutes={30,90,120};
         readonly Shelf shelf;
         readonly Color tone;
@@ -204,7 +206,7 @@ sealed partial class Shelf
             this.shelf=shelf; this.tone=tone; this.scale=scale;
             this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed;
             ui=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);
-            clock=new Font("Segoe UI",16*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+            clock=new Font("Segoe UI",14.5f*scale,FontStyle.Regular,GraphicsUnit.Pixel);
             Text="Orbit 卫星任务";
             FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual; TopMost=true;
             ShowInTaskbar=false; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
@@ -255,7 +257,7 @@ sealed partial class Shelf
             }
             int duration;
             if(!SatelliteSchedule.TryParseDuration(time.Text,out duration)) {
-                ShowError("请输入有效时长，如 75 或 1:15");
+                ShowError("请输入有效时长，如 1:15");
                 return;
             }
             if(duration>(DateTimeOffset.MaxValue-DateTimeOffset.UtcNow).TotalMinutes) {
@@ -274,31 +276,31 @@ sealed partial class Shelf
             bool deadline=Deadline;
             string selected=deadline?schedule.DeadlineEntry(DateTimeOffset.Now):schedule.TimerEntry;
             SuspendLayout();
-            ClientSize=new Size(Pixels(LogicalWidth),Pixels(deadline?98:133));
+            ClientSize=new Size(Pixels(LogicalWidth),Pixels(deadline?52:68));
             var border=new RectangleF(0,0,ClientSize.Width,ClientSize.Height);
             using(var shape=Rounded(border,10*scale)) Region=new Region(shape);
             title.Text=deadline?"今日截止":"定时任务";
-            title.Bounds=Row(32,7,172,22);
-            hint.Bounds=Row(12,EditRow+35,192,19);
-            var edit=Row(12,EditRow,119,29);
-            var height=time.PreferredHeight;
-            time.Bounds=new Rectangle(edit.Left+Pixels(7),edit.Top+(edit.Height-height)/2,edit.Width-Pixels(14),height);
-            confirm.Bounds=Row(140,EditRow,64,29);
+            title.Bounds=Row(31,deadline?6:7,82,24);
+            hint.Bounds=deadline?Row(31,27,FieldX-36,17):Row(15,EditRow,FieldX-21,ControlHeight);
+            var edit=Row(FieldX,EditRow,FieldWidth,ControlHeight);
+            int height=time.PreferredHeight;
+            time.Bounds=new Rectangle(edit.Left+Pixels(6),edit.Top+(edit.Height-height)/2,edit.Width-Pixels(12),height);
+            confirm.Bounds=Row(ConfirmX,EditRow,ConfirmWidth,ControlHeight);
             time.TabIndex=deadline?0:presets.Length;
             confirm.TabIndex=time.TabIndex+1;
             time.AccessibleName=deadline?"今日截止时间，24 小时制":"自定义时长，分钟数或小时冒号分钟";
             error=false;
             time.Text=selected;
-            DisplayHint(null);
-            if(deadline && selected.Length==0) hint.Text="今天已无可选时间";
             for(int i=0;i<presets.Length;i++) {
-                presets[i].Bounds=Row(12+i*66,34,60,29);
+                presets[i].Bounds=Row(PresetX+i*PresetPitch,8,PresetWidth,22);
+                presets[i].Selected=!deadline && selected==Minutes[i].ToString(CultureInfo.InvariantCulture);
                 presets[i].Visible=!deadline;
             }
             AcceptButton=confirm;
             ActiveControl=time;
             ResumeLayout(false);
-            ApplyTheme();
+            DisplayHint(null);
+            if(deadline && selected.Length==0) hint.Text="今天已无可选时间";
             Follow(anchor);
             bool animate=SystemInformation.IsMenuAnimationEnabled;
             from=wasOpen?Math.Min(Opacity,.72):.15;
@@ -338,14 +340,14 @@ sealed partial class Shelf
             if(!open) Hide();
         }
         public void ApplyTheme() {
-            BackColor=shelf.ThemeColor(0x222931,0xf1f6f9);
-            fieldColor=shelf.ThemeColor(0x2b343e,0xfbfdff);
+            BackColor=shelf.ThemeColor(0x252a31,0xf2f6f8);
+            fieldColor=shelf.ThemeColor(0x2d333b,0xfcfdff);
             ForeColor=shelf.Ink; title.ForeColor=shelf.Ink;
             hint.ForeColor=error?shelf.ThemeColor(0xf1a8a2,0x9c3934):shelf.Muted;
             time.BackColor=fieldColor; time.ForeColor=shelf.Ink;
             Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
-            foreach(var button in presets) if(button!=null) button.SetColors(shelf.Ink,accent,fieldColor,shelf.IsDay);
-            confirm.SetColors(shelf.Ink,accent,fieldColor,shelf.IsDay);
+            foreach(var button in presets) button.SetColors(shelf.Ink,accent);
+            confirm.SetColors(shelf.Ink,accent);
             Invalidate();
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys data) {
@@ -357,19 +359,25 @@ sealed partial class Shelf
             var g=e.Graphics; SatelliteLook.Setup(g,scale);
             var frame=new RectangleF(.5f/scale,.5f/scale,(Width-1)/scale,(Height-1)/scale);
             using(var shell=Rounded(frame,10))
-            using(var edge=new Pen(Color.FromArgb(55,shelf.Muted),1/scale)) g.DrawPath(edge,shell);
+            using(var edge=new Pen(Color.FromArgb(54,shelf.Muted),1/scale)) g.DrawPath(edge,shell);
             Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
-            using(var pen=new Pen(accent,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-                if(mode==SatelliteTaskMode.Deadline) {
-                    g.DrawLine(pen,15,12,15,23);
-                    g.DrawLines(pen,new[]{new PointF(15,12),new PointF(24,12),new PointF(21,15.5f),
-                        new PointF(24,19),new PointF(15,19)});
+            using(var pen=new Pen(accent,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
+                if(Deadline) {
+                    g.DrawLine(pen,15,12.5f,15,23.5f);
+                    g.DrawLines(pen,new[]{new PointF(15,12.5f),new PointF(24,12.5f),new PointF(21,16),
+                        new PointF(24,19.5f),new PointF(15,19.5f)});
                 } else {
-                    g.DrawEllipse(pen,13.5f,11.5f,12,12);
-                    g.DrawLines(pen,new[]{new PointF(19.5f,14.5f),new PointF(19.5f,17.5f),new PointF(22,18.5f)});
+                    g.DrawEllipse(pen,13.5f,13,12,12);
+                    g.DrawLines(pen,new[]{new PointF(19.5f,16),new PointF(19.5f,19),new PointF(22,20)});
                 }
             }
-            using(var box=Rounded(new RectangleF(12,EditRow,119,29),6))
+            if(!Deadline) using(var divider=new Pen(Color.FromArgb(60,shelf.Muted),1/scale)) {
+                for(int i=1;i<presets.Length;i++) {
+                    float x=PresetX+i*PresetPitch-(PresetPitch-PresetWidth)/2;
+                    g.DrawLine(divider,x,15,x,23);
+                }
+            }
+            using(var box=Rounded(new RectangleF(FieldX,EditRow,FieldWidth,ControlHeight),6))
             using(var interior=new SolidBrush(fieldColor))
             using(var edge=new Pen(error?hint.ForeColor:time.Focused?accent:Color.FromArgb(65,shelf.Muted),1/scale)) {
                 g.FillPath(interior,box); g.DrawPath(edge,box);
@@ -383,15 +391,16 @@ sealed partial class Shelf
         sealed class ScheduleButton : Button
         {
             readonly bool primary;
-            Color ink,accent,field;
-            bool day,hover,pressed;
+            Color ink,accent;
+            bool hover,pressed;
+            public bool Selected { get; set; }
             public ScheduleButton(bool primary) {
                 this.primary=primary;
                 FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
                 Cursor=Cursors.Hand; UseVisualStyleBackColor=false;
             }
-            public void SetColors(Color ink,Color accent,Color field,bool day) {
-                this.ink=ink; this.accent=accent; this.field=field; this.day=day;
+            public void SetColors(Color ink,Color accent) {
+                this.ink=ink; this.accent=accent;
                 Invalidate();
             }
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover=true; Invalidate(); }
@@ -401,14 +410,13 @@ sealed partial class Shelf
             protected override void OnPaint(PaintEventArgs e) {
                 var g=e.Graphics; g.Clear(Parent.BackColor); g.SmoothingMode=SmoothingMode.AntiAlias;
                 var rect=new RectangleF(.6f,.6f,Width-1.2f,Height-1.2f);
-                var mask=Color.FromArgb(pressed?82:hover?47:primary?35:0,accent);
-                using(var path=Rounded(rect,Math.Min(9,Height*.23f)))
-                using(var baseInk=new SolidBrush(field))
-                using(var activeInk=new SolidBrush(mask))
-                using(var edge=new Pen(Focused?accent:Color.FromArgb(primary?125:day?45:60,primary?accent:ink),1)) {
-                    g.FillPath(baseInk,path); g.FillPath(activeInk,path); g.DrawPath(edge,path);
+                int fill=pressed?75:hover?46:primary?36:Selected?30:0;
+                if(fill>0 || Focused) using(var path=Rounded(rect,Math.Min(7,Height*.24f))) {
+                    using(var activeInk=new SolidBrush(Color.FromArgb(fill,accent))) g.FillPath(activeInk,path);
+                    if(Focused || primary)
+                        using(var edge=new Pen(Focused?accent:Color.FromArgb(100,accent),1)) g.DrawPath(edge,path);
                 }
-                TextRenderer.DrawText(g,Text,Font,ClientRectangle,primary?accent:ink,
+                TextRenderer.DrawText(g,Text,Font,ClientRectangle,primary || Selected?accent:ink,
                     TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
             }
         }
