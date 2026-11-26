@@ -18,8 +18,8 @@ sealed partial class Shelf
         readonly ToolTip hints=new ToolTip();
         readonly SatellitePressFeedback pressFeedback=new SatellitePressFeedback();
         readonly SatelliteSchedule schedule=new SatelliteSchedule();
-        readonly Stopwatch scheduleChange=new Stopwatch(),outcomeHint=new Stopwatch();
-        readonly Timer openOnClick=new Timer { Interval=StarClickDelayMs };
+        readonly Stopwatch scheduleChange=new Stopwatch();
+        readonly SatelliteOutcomeHint outcomeHint=new SatelliteOutcomeHint();
         SatelliteScheduleEditor scheduleEditor;
         string scheduleMark,previousScheduleMark;
         SatelliteCursor starCursor;
@@ -75,8 +75,8 @@ sealed partial class Shelf
                 Px(titleTop+SatelliteLook.TitleLineHeight/2)-input.PreferredHeight/2,
                 Px(SatelliteLook.ConfirmBox(face).Left-SatelliteLook.TextStart-9),input.PreferredHeight);
             inputMask=input.Bounds;
-            input.GotFocus+=delegate { frames.Interval=FocusedFrameMs; RefreshAppearance(); };
-            input.LostFocus+=delegate { frames.Interval=IdleFrameMs; RefreshAppearance(); };
+            input.GotFocus+=delegate { UpdateFrameRate(); RefreshAppearance(); };
+            input.LostFocus+=delegate { UpdateFrameRate(); RefreshAppearance(); };
             confirm=new ConfirmButton(this) { Text="确认",AccessibleName="确认提醒",TabIndex=1,Enabled=false };
             var center=Center(SatelliteLook.ConfirmBox(face));
             confirm.Bounds=new Rectangle(Px(center.X-14),Px(center.Y-14),Px(28),Px(28));
@@ -96,13 +96,9 @@ sealed partial class Shelf
             Controls.AddRange(new Control[]{input,confirm});
             AcceptButton=confirm;
             UpdateControlColors();
-            openOnClick.Tick+=delegate {
-                openOnClick.Stop();
-                if(!Visible || submitting || dragging) return;
-                if(scheduleEditor!=null && scheduleEditor.Visible) DismissScheduleEditor(true);
-                else OpenScheduleEditor();
-            };
             frames.Tick+=delegate {
+                outcomeHint.Advance();
+                UpdateFrameRate();
                 MoveStar();
                 UpdateControlColors();
                 bool feedback=HasTransientFeedback;
@@ -117,7 +113,6 @@ sealed partial class Shelf
         void ConfirmReminder() {
             string message=input.Text.Trim();
             if(submitting || message.Length==0) return;
-            openOnClick.Stop();
             var now=DateTimeOffset.Now;
             if(schedule.DeadlinePassed(now)) {
                 OpenScheduleEditor();
@@ -216,14 +211,28 @@ sealed partial class Shelf
         bool OverFace(RectangleF bounds,Point p) {
             return SatelliteLook.Contains(bounds,new PointF(p.X/Zoom,p.Y/Zoom));
         }
-        bool ShowingOutcome { get { return outcomeHint.IsRunning && outcomeHint.ElapsedMilliseconds<1150; } }
-        bool HasTransientFeedback { get { return pressFeedback.Active || ScheduleEase<1 || ShowingOutcome; } }
+        bool OverScheduleStatus(RectangleF bounds,Point p) {
+            if(schedule.Mode==SatelliteTaskMode.Reminder) return false;
+            var status=SatelliteLook.StatusPosition(bounds,SatelliteLook.TitleLineHeight);
+            var area=RectangleF.FromLTRB(status.X,status.Y,SatelliteLook.ConfirmBox(bounds).Left,
+                status.Y+SatelliteLook.StatusLineHeight);
+            return area.Contains(p.X/Zoom,p.Y/Zoom);
+        }
+        Cursor PointerAt(RectangleF bounds,Point p) {
+            return IsDragPoint(bounds,p)?StarPointer:OverScheduleStatus(bounds,p)?Cursors.Hand:Cursors.Default;
+        }
+        void UpdateFrameRate() {
+            int interval=dragging || input.Focused || outcomeHint.Moving?FocusedFrameMs:IdleFrameMs;
+            if(frames.Interval!=interval) frames.Interval=interval;
+        }
+        string ScheduleDetail { get { return scheduleMark==null?null:"· "+scheduleMark; } }
+        bool HasTransientFeedback { get { return pressFeedback.Active || ScheduleEase<1 || outcomeHint.Active; } }
         float ScheduleEase {
             get { return scheduleChange.IsRunning?Smooth(Fraction(scheduleChange.ElapsedMilliseconds/160f)):1; }
         }
         void CycleTask() {
             if(submitting || dragging) return;
-            openOnClick.Stop(); taps.Clear();
+            outcomeHint.Reset(); taps.Clear();
             schedule.Next();
             UpdateScheduleMark();
             FlashStar();
@@ -233,10 +242,13 @@ sealed partial class Shelf
         void ToggleOutcome() {
             if(submitting || dragging) return;
             schedule.ToggleOutcome();
-            outcomeHint.Restart();
+            outcomeHint.Show("· "+schedule.OutcomeLabel,ScheduleDetail);
             AccessibleDescription=SatelliteLook.DraftStatusText+" · "+schedule.OutcomeLabel;
             if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule);
-            FlashStar();
+            paintedFeedback=true;
+            UpdateFrameRate();
+            if(!frames.Enabled) frames.Start();
+            RefreshAppearance();
         }
         void HandleRightClick(RectangleF bounds,Point location) {
             if(IsDragPoint(bounds,location)) CycleTask();
@@ -285,12 +297,11 @@ sealed partial class Shelf
             RefreshAppearance();
         }
         void StartDrag(bool onTarget) {
-            openOnClick.Stop();
             FlashStar();
             dragMoved=false; targetPressed=onTarget;
             if(!onTarget) taps.Clear();
             dragging=true; dragOrigin=Cursor.Position; windowOrigin=Location;
-            frames.Interval=FocusedFrameMs;
+            UpdateFrameRate();
             frames.Start();
         }
         void EndDrag(bool onAnchor,bool onTarget) {
@@ -301,13 +312,12 @@ sealed partial class Shelf
             if(!click || !targetPressed || !onTarget) taps.Clear();
             StopDrag();
             if(recall) { submitting=true; DismissScheduleEditor(false); shelf.RecallComposer(this); }
-            else if(click) openOnClick.Start();
         }
         void StopDrag() {
             if(!dragging) return;
             dragging=false;
             if(!orbit.IsRunning && underlay==null && !HasTransientFeedback) frames.Stop();
-            FocusInput();
+            if(scheduleEditor==null || !scheduleEditor.Visible) FocusInput();
         }
         void FocusInput() {
             if(Visible && !submitting) { Activate(); input.Focus(); }
@@ -338,7 +348,7 @@ sealed partial class Shelf
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if(underlay==null) {
-                Cursor=IsDragPoint(face,e.Location)?StarPointer:Cursors.Default;
+                Cursor=PointerAt(face,e.Location);
                 MoveStar();
             }
         }
@@ -347,7 +357,8 @@ sealed partial class Shelf
             if(underlay!=null) return;
             if(e.Button==MouseButtons.Right) HandleRightClick(face,e.Location);
             if(e.Button==MouseButtons.Left) {
-                EndDrag(IsDragPoint(face,e.Location),IsTarget(face,e.Location));
+                if(!dragging && OverScheduleStatus(face,e.Location)) OpenScheduleEditor();
+                else EndDrag(IsDragPoint(face,e.Location),IsTarget(face,e.Location));
                 if(!IsDisposed) Capture=false;
             }
         }
@@ -375,13 +386,13 @@ sealed partial class Shelf
             var status=SatelliteLook.StatusPosition(face,SatelliteLook.TitleLineHeight);
             SatelliteLook.PaintStatus(g,status,SatelliteLook.DraftStatusText,Tone,opacity,daylight);
             var detail=new PointF(status.X+76,status.Y);
-            if(ShowingOutcome) SatelliteLook.PaintStatus(g,detail,"· "+schedule.OutcomeLabel,Tone,opacity,daylight);
-            else {
+            float available=SatelliteLook.ConfirmBox(face).Left-detail.X;
+            if(!outcomeHint.Paint(g,detail,available,ScheduleDetail,Tone,opacity,daylight)) {
                 float ease=ScheduleEase;
                 if(previousScheduleMark!=null && ease<.55f)
                     SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,opacity*(1-ease/.55f),daylight);
                 if(scheduleMark!=null)
-                    SatelliteLook.PaintStatus(g,detail,"· "+scheduleMark,Tone,opacity*Fraction((ease-.35f)/.65f),daylight);
+                    SatelliteLook.PaintStatus(g,detail,ScheduleDetail,Tone,opacity*Fraction((ease-.35f)/.65f),daylight);
             }
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
@@ -391,7 +402,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) {
-                openOnClick.Dispose(); frames.Dispose(); hints.Dispose();
+                outcomeHint.Dispose(); frames.Dispose(); hints.Dispose();
                 if(scheduleEditor!=null && !scheduleEditor.IsDisposed) scheduleEditor.Dispose();
                 if(underlay!=null) underlay.Dispose();
                 if(starCursor!=null) starCursor.Dispose();
@@ -568,7 +579,7 @@ sealed partial class Shelf
             }
             protected override void OnMouseMove(MouseEventArgs e) {
                 base.OnMouseMove(e);
-                Cursor=owner.IsDragPoint(face,e.Location)?owner.StarPointer:Cursors.Default;
+                Cursor=owner.PointerAt(face,e.Location);
                 if(Capture) owner.MoveStar();
             }
             protected override void OnMouseUp(MouseEventArgs e) {
@@ -576,7 +587,11 @@ sealed partial class Shelf
                 if(e.Button==MouseButtons.Right) {
                     owner.HandleRightClick(face,e.Location); return;
                 }
-                if(e.Button!=MouseButtons.Left || !Capture) return;
+                if(e.Button!=MouseButtons.Left) return;
+                if(!owner.dragging) {
+                    if(owner.OverScheduleStatus(face,e.Location)) owner.OpenScheduleEditor();
+                    return;
+                }
                 owner.EndDrag(owner.IsDragPoint(face,e.Location),owner.IsTarget(face,e.Location));
                 if(!IsDisposed) Capture=false;
             }

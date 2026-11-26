@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Windows.Forms;
 
 sealed partial class Shelf
 {
@@ -273,7 +274,7 @@ sealed partial class Shelf
             Color light=OrbitColor(tone);
             return Color.FromArgb((tone.R+light.R+510)/4,(tone.G+light.G+510)/4,(tone.B+light.B+510)/4);
         }
-        static Color Tint(Color from,Color to,float amount) {
+        public static Color Tint(Color from,Color to,float amount) {
             return Color.FromArgb((int)Math.Round(Mix(from.R,to.R,amount)),
                 (int)Math.Round(Mix(from.G,to.G,amount)),(int)Math.Round(Mix(from.B,to.B,amount)));
         }
@@ -460,6 +461,86 @@ sealed partial class Shelf
             using(var brush=new SolidBrush(Alpha(warning?WarningInk(daylight):StatusInk(tone,daylight),opacity)))
                 g.DrawString(status,StatusFont,brush,position);
         }
+        public static void PaintStatusSweep(Graphics g,PointF position,float available,string previous,string next,
+            Color tone,float opacity,float daylight,bool warning,float progress) {
+            if(opacity<=0 || available<=0) return;
+            float width=g.MeasureString(next,StatusFont).Width;
+            if(!string.IsNullOrEmpty(previous)) width=Math.Max(width,g.MeasureString(previous,StatusFont).Width);
+            width=Math.Min(width,available);
+            const float feather=8, margin=2*feather+1;
+            float span=width+2*margin;
+            float head=margin+Mix(-feather,width+feather,Smooth(progress));
+            var ink=warning?WarningInk(daylight):StatusInk(tone,daylight);
+            var clear=Alpha(ink,0);
+            var solid=Alpha(ink,opacity);
+            var glint=Alpha(Tint(ink,Color.White,Mix(.88f,.27f,daylight)),opacity);
+            var stops=new ColorBlend(5) { Positions=new[]{0,(head-feather)/span,head/span,(head+feather)/span,1} };
+
+            var state=g.Save();
+            g.SetClip(new RectangleF(position.X,position.Y,available,StatusLineHeight+4),CombineMode.Intersect);
+            using(var brush=new LinearGradientBrush(new PointF(position.X-margin,position.Y),
+                new PointF(position.X+width+margin,position.Y),solid,solid)) {
+                if(!string.IsNullOrEmpty(previous)) {
+                    stops.Colors=new[]{clear,clear,Alpha(ink,.18f*opacity),solid,solid};
+                    brush.InterpolationColors=stops;
+                    g.DrawString(previous,StatusFont,brush,position);
+                }
+                stops.Colors=new[]{solid,solid,glint,clear,clear};
+                brush.InterpolationColors=stops;
+                g.DrawString(next,StatusFont,brush,position);
+            }
+            g.Restore(state);
+        }
+    }
+
+    sealed class SatelliteOutcomeHint : IDisposable
+    {
+        public const int SweepMs=285;
+        const int HoldUntil=980, TotalMs=1150;
+        readonly Stopwatch clock=new Stopwatch();
+        string previous,caption;
+        bool animate,fineTimer;
+        public bool Active { get { return clock.IsRunning; } }
+        public bool Moving {
+            get { return Active && animate && (clock.ElapsedMilliseconds<SweepMs || clock.ElapsedMilliseconds>=HoldUntil); }
+        }
+        public void Show(string next,string resting) {
+            long elapsed=clock.ElapsedMilliseconds;
+            if(!Active || elapsed>(HoldUntil+TotalMs)/2) previous=resting;
+            else if(elapsed>=SweepMs/2) previous=caption;
+            caption=next;
+            animate=SystemInformation.IsMenuAnimationEnabled;
+            clock.Restart();
+            UpdateTimer();
+        }
+        public void Advance() {
+            if(Active && clock.ElapsedMilliseconds>=TotalMs) clock.Reset();
+            UpdateTimer();
+        }
+        public bool Paint(Graphics g,PointF position,float available,string resting,Color tone,
+            float opacity,float daylight,bool warning=false) {
+            if(!Active) return false;
+            long elapsed=clock.ElapsedMilliseconds;
+            if(animate && elapsed<SweepMs) {
+                SatelliteLook.PaintStatusSweep(g,position,available,previous,caption,tone,opacity,
+                    daylight,warning,Fraction(elapsed/(float)SweepMs));
+            } else {
+                float fade=animate?Smooth(Fraction((elapsed-HoldUntil)/(float)(TotalMs-HoldUntil))):0;
+                SatelliteLook.PaintStatus(g,position,caption,tone,opacity*(1-fade),daylight,warning);
+                SatelliteLook.PaintStatus(g,position,resting,tone,opacity*fade,daylight,warning);
+            }
+            return true;
+        }
+        void UpdateTimer() {
+            bool moving=Moving;
+            if(moving && !fineTimer) fineTimer=timeBeginPeriod(1)==0;
+            else if(!moving && fineTimer) { timeEndPeriod(1); fineTimer=false; }
+        }
+        public void Reset() {
+            clock.Reset();
+            UpdateTimer();
+        }
+        public void Dispose() { Reset(); }
     }
 
     struct SatelliteFrame

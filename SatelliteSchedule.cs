@@ -190,7 +190,8 @@ sealed partial class Shelf
 
     sealed class SatelliteScheduleEditor : Form
     {
-        const int LogicalWidth=306, ContentInset=3, PanelCorner=13;
+        const int LogicalWidth=306, ContentInset=4, PanelCorner=13;
+        const float PanelOpacity=.90f;
         const float DeadlineRow=14, DurationRow=36, ControlHeight=24;
         const float FieldX=176, FieldWidth=70, ConfirmX=253, ConfirmWidth=41;
         const float PresetX=117, PresetWidth=56, PresetPitch=61;
@@ -204,17 +205,17 @@ sealed partial class Shelf
         readonly ScheduleButton[] presets=new ScheduleButton[Minutes.Length];
         readonly ScheduleButton confirm=new ScheduleButton(true);
         readonly Timer frames=new Timer { Interval=16 };
-        readonly Stopwatch elapsed=new Stopwatch();
+        readonly Stopwatch entrance=new Stopwatch(), paletteChange=new Stopwatch();
         readonly Action<int> selectTimer;
         readonly Func<string,string> setDeadline;
         readonly Action dismissed,toggleOutcome;
         Point resting;
         int direction;
-        double from;
+        float reveal=1, revealFrom, paletteFrom;
         bool open,error;
         SatelliteTaskMode mode;
         SatelliteOutcome outcome;
-        Color fieldColor;
+        Color fieldColor,outcomeInk,outcomeLight;
         ScheduleShell shell;
 
         public SatelliteScheduleEditor(Shelf shelf,float scale,Action<int> selectTimer,
@@ -253,7 +254,7 @@ sealed partial class Shelf
                 presets[i]=button;
                 Controls.Add(button);
             }
-            frames.Tick+=delegate { PaintEntrance(); };
+            frames.Tick+=delegate { AdvanceFrame(); };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
@@ -266,12 +267,17 @@ sealed partial class Shelf
         bool Deadline { get { return mode==SatelliteTaskMode.Deadline; } }
         TextBoxBase TimeField { get { return Deadline?(TextBoxBase)deadlineTime:time; } }
         float EditRow { get { return Deadline?DeadlineRow:DurationRow; } }
-        bool Completion { get { return outcome==SatelliteOutcome.Completion; } }
-        Color OutcomeInk {
-            get { return Completion?shelf.ThemeColor(0x9ceac0,0x166545):shelf.ThemeColor(0xffacbd,0xa02947); }
+        float PaletteMix {
+            get {
+                float target=outcome==SatelliteOutcome.Completion?1:0;
+                if(!paletteChange.IsRunning) return target;
+                float t=Fraction(paletteChange.ElapsedMilliseconds/(float)SatelliteOutcomeHint.SweepMs);
+                return Mix(paletteFrom,target,Smooth(t));
+            }
         }
-        Color OutcomeLight {
-            get { return Completion?shelf.ThemeColor(0x58f7a8,0x15af6b):shelf.ThemeColor(0xff5378,0xe93762); }
+        Color PaletteColor(int warningNight,int warningDay,int completionNight,int completionDay,float blend) {
+            return SatelliteLook.Tint(shelf.ThemeColor(warningNight,warningDay),
+                shelf.ThemeColor(completionNight,completionDay),blend);
         }
         void OnFrameMouseUp(object sender,MouseEventArgs e) {
             if(open && e.Button==MouseButtons.Right) toggleOutcome();
@@ -279,10 +285,18 @@ sealed partial class Shelf
         public void SetOutcome(SatelliteSchedule schedule) {
             string name=schedule.OutcomeLabel;
             if(outcomeLabel.Text==name) return;
+            paletteFrom=PaletteMix;
             outcome=schedule.Outcome;
             outcomeLabel.Text=name;
             outcomeLabel.AccessibleDescription=name;
-            if(Visible && open) ApplyTheme();
+            if(!Visible || !open) { paletteChange.Reset(); return; }
+            if(SystemInformation.IsMenuAnimationEnabled) {
+                paletteChange.Restart();
+                frames.Start();
+            } else {
+                paletteChange.Reset();
+                ApplyTheme();
+            }
         }
         void DisplayHint(string failure) {
             error=failure!=null;
@@ -351,10 +365,13 @@ sealed partial class Shelf
             DisplayHint(deadline && selected.Length==0?"今天已无可选时间":null);
             Follow(anchor);
             bool animate=SystemInformation.IsMenuAnimationEnabled;
-            from=wasOpen?Math.Min(Opacity,.72):.15;
-            Opacity=animate?from:1;
-            if(animate) { elapsed.Restart(); frames.Start(); PaintEntrance(); }
-            else { frames.Stop(); Place(resting); }
+            revealFrom=wasOpen?Math.Min(reveal,.72f):.15f;
+            if(animate) { entrance.Restart(); frames.Start(); AdvanceFrame(); }
+            else {
+                entrance.Reset(); paletteChange.Reset(); frames.Stop();
+                UpdateColors();
+                SetReveal(1); Place(resting);
+            }
             if(!wasOpen) Show();
             editor.Select(deadline?0:editor.TextLength,0);
         }
@@ -370,7 +387,7 @@ sealed partial class Shelf
         void Place(Point position) {
             if(Location!=position) Location=position;
             if(shell==null) return;
-            if(shell.Present(Owner,position,ClientSize,BackColor,OutcomeLight,(float)Opacity)) return;
+            if(shell.Present(Owner,position,ClientSize,Region,BackColor,outcomeLight,(float)Opacity)) return;
             shell.Dispose(); shell=null;
             SetContentRegion(); Invalidate();
         }
@@ -383,42 +400,60 @@ sealed partial class Shelf
             int y=direction>0?bounds.Bottom+gap:bounds.Top-gap-Height;
             int x=(int)Math.Round(face.Left+(face.Width-Width)*.5f);
             resting=PositionInside(new Point(x,y),work,Size);
-            if(Visible && !frames.Enabled) Place(resting);
+            if(Visible && !entrance.IsRunning) Place(resting);
         }
         public void Dismiss(bool animate) {
             if(!open && animate) return;
             open=false;
             if(!Visible) return;
             if(animate && SystemInformation.IsMenuAnimationEnabled) {
-                from=Opacity; elapsed.Restart(); frames.Start();
+                revealFrom=reveal; entrance.Restart(); frames.Start();
             } else HideEditor();
         }
         void HideEditor() {
-            frames.Stop(); Hide();
+            frames.Stop(); entrance.Reset(); paletteChange.Reset();
+            Hide();
             if(shell!=null) shell.Hide();
         }
-        void PaintEntrance() {
-            float t=Fraction(elapsed.ElapsedMilliseconds/(open?175f:125f));
-            float eased=open?1-(1-t)*(1-t)*(1-t):Smooth(t);
-            Opacity=Mix((float)from,open?1:.06f,eased);
-            int offset=Pixels((float)(1-Opacity)*6);
+        void SetReveal(float value) {
+            reveal=value;
+            Opacity=PanelOpacity*value;
+        }
+        void AdvanceFrame() {
+            if(paletteChange.IsRunning) {
+                if(paletteChange.ElapsedMilliseconds>=SatelliteOutcomeHint.SweepMs) paletteChange.Reset();
+                UpdateColors();
+            }
+            if(entrance.IsRunning) {
+                float t=Fraction(entrance.ElapsedMilliseconds/(open?175f:125f));
+                float eased=open?1-(1-t)*(1-t)*(1-t):Smooth(t);
+                SetReveal(Mix(revealFrom,open?1:.06f,eased));
+                if(t>=1) {
+                    entrance.Reset();
+                    if(!open) { HideEditor(); return; }
+                }
+            }
+            int offset=Pixels((1-reveal)*6);
             Place(new Point(resting.X,resting.Y-direction*offset));
-            if(t<1) return;
-            if(open) frames.Stop();
-            else HideEditor();
+            if(!entrance.IsRunning && !paletteChange.IsRunning) frames.Stop();
         }
         public void ApplyTheme() {
-            BackColor=Completion?shelf.ThemeColor(0x21352b,0xecfdf4):shelf.ThemeColor(0x38252d,0xfff0f3);
-            fieldColor=Completion?shelf.ThemeColor(0x2a4035,0xf7fffa):shelf.ThemeColor(0x453039,0xfffafb);
+            UpdateColors();
+            if(Visible && open) Place(Location);
+        }
+        void UpdateColors() {
+            float blend=PaletteMix;
+            BackColor=PaletteColor(0x38252d,0xfff0f3,0x21352b,0xecfdf4,blend);
+            fieldColor=PaletteColor(0x453039,0xfffafb,0x2a4035,0xf7fffa,blend);
+            outcomeInk=PaletteColor(0xffacbd,0xa02947,0x9ceac0,0x166545,blend);
+            outcomeLight=PaletteColor(0xff5378,0xe93762,0x58f7a8,0x15af6b,blend);
             ForeColor=shelf.Ink; title.ForeColor=shelf.Ink;
             hint.ForeColor=error?shelf.ThemeColor(0xf1a8a2,0x9c3934):shelf.Muted;
             time.BackColor=deadlineTime.BackColor=fieldColor;
             time.ForeColor=deadlineTime.ForeColor=shelf.Ink;
-            Color accent=OutcomeInk;
-            outcomeLabel.ForeColor=accent;
-            foreach(var button in presets) button.SetColors(shelf.Ink,accent);
-            confirm.SetColors(shelf.Ink,accent);
-            if(Visible && open) Place(Location);
+            outcomeLabel.ForeColor=outcomeInk;
+            foreach(var button in presets) button.SetColors(shelf.Ink,outcomeInk);
+            confirm.SetColors(shelf.Ink,outcomeInk);
             Invalidate();
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys data) {
@@ -431,9 +466,9 @@ sealed partial class Shelf
             if(shell==null) {
                 var frame=new RectangleF(.5f/scale,.5f/scale,(Width-1)/scale,(Height-1)/scale);
                 using(var outline=Rounded(frame,PanelCorner))
-                using(var edge=new Pen(Alpha(OutcomeLight,.78f),1/scale)) g.DrawPath(edge,outline);
+                using(var edge=new Pen(Alpha(outcomeLight,.78f),1/scale)) g.DrawPath(edge,outline);
             }
-            Color accent=OutcomeInk;
+            Color accent=outcomeInk;
             using(var pen=new Pen(accent,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
                 if(Deadline) {
                     g.DrawLine(pen,15,12.5f,15,23.5f);
@@ -472,6 +507,7 @@ sealed partial class Shelf
             CapsuleLayer layer;
             int lastAlpha=-1;
             Color lastPaper,lastEdge;
+            Point lastPosition;
             public ScheduleShell(float zoom) {
                 this.zoom=zoom;
                 pad=(int)Math.Ceiling(SatelliteLook.ShadowPad*zoom);
@@ -500,19 +536,23 @@ sealed partial class Shelf
                 layer=new CapsuleLayer(size);
                 return layer.Available;
             }
-            public bool Present(Form owner,Point position,Size body,Color paper,Color edge,float opacity) {
+            public bool Present(Form owner,Point position,Size body,Region content,Color paper,Color edge,float opacity) {
                 int alpha=(int)(opacity*255);
-                if(alpha!=lastAlpha || paper!=lastPaper || edge!=lastEdge) {
-                    PaintEdge(body,paper,edge,alpha/255f);
+                bool changed=alpha!=lastAlpha || paper!=lastPaper || edge!=lastEdge;
+                if(changed) {
+                    PaintEdge(body,content,paper,edge,alpha/255f);
                     lastAlpha=alpha; lastPaper=paper; lastEdge=edge;
                 }
                 var target=new Point(position.X-pad,position.Y-pad);
+                if(Visible && target==lastPosition)
+                    return !changed || layer.Present(Handle,ClientRectangle);
                 if(!Visible) Location=target;
                 if(!layer.Present(Handle,target)) return false;
+                lastPosition=target;
                 if(!Visible) Show(owner);
                 return true;
             }
-            void PaintEdge(Size body,Color paper,Color edge,float opacity) {
+            void PaintEdge(Size body,Region content,Color paper,Color edge,float opacity) {
                 var g=layer.Graphics;
                 g.ResetClip();
                 g.CompositingMode=CompositingMode.SourceOver;
@@ -537,11 +577,11 @@ sealed partial class Shelf
                 g.SmoothingMode=SmoothingMode.None;
                 g.PixelOffsetMode=PixelOffsetMode.None;
                 g.CompositingMode=CompositingMode.SourceCopy;
-                // The two opaque fills overlap by two pixels to cover differences in edge sampling.
-                int inset=(int)Math.Round(ContentInset*zoom)+2;
-                var cutout=new RectangleF(pad+inset,pad+inset,body.Width-2*inset,body.Height-2*inset);
-                using(var cut=Rounded(cutout,Math.Max(.5f,PanelCorner*zoom-inset)))
-                    g.FillPath(Brushes.Transparent,cut);
+                // Use the input window's exact mask so paper opacity is applied once across the join.
+                using(var cut=content.Clone()) {
+                    cut.Translate(pad,pad);
+                    g.FillRegion(Brushes.Transparent,cut);
+                }
             }
             protected override void Dispose(bool disposing) {
                 if(disposing && layer!=null) { layer.Dispose(); layer=null; }
@@ -592,6 +632,7 @@ sealed partial class Shelf
                 Cursor=Cursors.Hand; UseVisualStyleBackColor=false;
             }
             public void SetColors(Color ink,Color accent) {
+                if(this.ink==ink && this.accent==accent) return;
                 this.ink=ink; this.accent=accent;
                 Invalidate();
             }

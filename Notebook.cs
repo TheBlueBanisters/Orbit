@@ -122,6 +122,15 @@ sealed partial class Shelf
         StopNotebookFlip();
         notebookFace=notebookOpen?1:0;
         SyncNotebookEditor();
+        if(!notebookOpen) {
+            var pointer=System.Windows.Forms.Cursor.Position;
+            if(WindowFromPoint(pointer)==Handle) {
+                var edge=ResizeHit(PointToClient(pointer));
+                SetResizeHover(edge);
+                if(edge==ResizeEdge.None) Cursor=Cursors.Default;
+                System.Windows.Forms.Cursor.Current=Cursor;
+            }
+        }
         UpdateSatelliteButtonTimer();
         Invalidate();
     }
