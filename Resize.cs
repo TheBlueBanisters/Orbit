@@ -53,7 +53,7 @@ sealed partial class Shelf
             foreach(var item in items)
                 if(Box(item).Right>PanelWidth-3) item.Position=FreeSpot(item.Position,item);
         }
-        SetScroll(scroll);
+        RefreshItemLayout();
     }
     ResizeEdge ResizeHit(Point client) {
         if(!ClientRectangle.Contains(client)) return ResizeEdge.None;
@@ -148,7 +148,8 @@ sealed partial class Shelf
             panelSize=oldSize;
             for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
             MovePanel(resizeStart,host);
-            SetScroll(oldScroll);
+            scroll=oldScroll;
+            RefreshItemLayout();
         }
         UpdateMask(true);
     }

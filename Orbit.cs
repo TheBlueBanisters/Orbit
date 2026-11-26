@@ -18,8 +18,16 @@ sealed partial class Shelf : Form
     const int OrganizeButtonWidth=49;
     int OrganizeButtonX { get { return PanelWidth-131; } }
     sealed class Entry {
-        public string Path;
+        public readonly string Path,Label;
         public Point Position;
+
+        public Entry(string path,Point position) {
+            Path=path;
+            Position=position;
+            string name=path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)
+                ?System.IO.Path.GetFileNameWithoutExtension(path):System.IO.Path.GetFileName(path);
+            Label=string.IsNullOrEmpty(name)?path:name;
+        }
     }
     readonly List<Entry> items=new List<Entry>();
     readonly Dictionary<string,Bitmap> icons=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
@@ -134,7 +142,9 @@ sealed partial class Shelf : Form
             foreach(var node in root.Elements("entry")) {
                 if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,node.Value))) continue;
                 int index=items.Count;
-                items.Add(new Entry { Path=node.Value,Position=Clamp(new Point((int?)node.Attribute("x")??(12+index%5*80),(int?)node.Attribute("y")??(8+index/5*64))) });
+                var position=new Point((int?)node.Attribute("x")??(12+index%5*80),
+                    (int?)node.Attribute("y")??(8+index/5*64));
+                items.Add(new Entry(node.Value,Clamp(position)));
             }
         } catch(Exception ex) { loadError="读取布局失败："+ex.Message; }
     }
@@ -183,7 +193,7 @@ sealed partial class Shelf : Form
         }
     }
     void Notify(string msg) { tray.ShowBalloonTip(3500,"Orbit",msg,ToolTipIcon.Info); }
-    void DockCorner() {
+    bool DockCorner() {
         var area=Screen.PrimaryScreen.WorkingArea;
         float dpi=GetDpiForWindow(Handle)/96f;
         scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/DefaultPanelWidth,area.Height*.43f/DefaultPanelHeight)));
@@ -191,21 +201,23 @@ sealed partial class Shelf : Form
         var size=FitPanelSize(preferredPanelSize,area,gap);
         var target=PanelScreenBounds(size,area.Right-gap,area.Top+gap);
         var host=DesktopHost();
-        if(host==IntPtr.Zero) return;
+        if(host==IntPtr.Zero) return false;
         if(GetParent(Handle)!=host) {
             SetWindowLong(Handle,-16,(GetWindowLong(Handle,-16)&0x7fffffff)|0x40000000);
             SetParent(Handle,host);
+            if(GetParent(Handle)!=host) return false;
         }
         if(RectangleToScreen(ClientRectangle)==target || MovePanel(target,host)) UsePanelSize(size);
+        return true;
     }
     void CheckLayout(int mode=1) {
         if(shuttingDown || resizing!=ResizeEdge.None) return;
-        DockCorner();
-        int blocked;
-        int result=CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked);
+        bool docked=DockCorner();
+        int blocked=0;
+        int result=docked?CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),
+            new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked):-1;
         autoArrangeConflict=result==1 && blocked>0;
-        var host=DesktopHost();
-        bool ok=host!=IntPtr.Zero && GetParent(Handle)==host && result>=0 && blocked==0;
+        bool ok=result>=0 && blocked==0;
         if(!ok && !obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中暂停。Orbit 退出时恢复。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
         obstructed=!ok; UpdateMask(ok);
     }
@@ -214,8 +226,7 @@ sealed partial class Shelf : Form
         if(shuttingDown || resizing!=ResizeEdge.None) return;
         if(organizing) { queuedOrganizes++; return; }
         organizing=true;
-        DockCorner();
-        if(!IsDockedForSort()) {
+        if(!DockCorner()) {
             organizing=false;
             queuedOrganizes=0;
             Notify("等待 Windows 桌面就绪后再整理。");
@@ -235,15 +246,10 @@ sealed partial class Shelf : Form
         organizeClock.Restart();
         organizeTimer.Start();
     }
-    bool IsDockedForSort() {
-        var host=DesktopHost();
-        return host!=IntPtr.Zero && GetParent(Handle)==host;
-    }
     void PollDesktopTypeSort() {
         if(shuttingDown || desktopTypeOrder==IntPtr.Zero || resizing!=ResizeEdge.None || dragging || exporting!=null) return;
         organizeTimer.Stop();
-        DockCorner();
-        int result=IsDockedForSort()?OrganizeDesktop(new Edges(RectangleToScreen(ClientRectangle)),
+        int result=DockCorner()?OrganizeDesktop(new Edges(RectangleToScreen(ClientRectangle)),
             new Edges(Screen.PrimaryScreen.WorkingArea),desktopTypeOrder):-1;
         if(shuttingDown) return;
         const int pending=unchecked((int)0x800703e5);
@@ -277,9 +283,14 @@ sealed partial class Shelf : Form
         int index=items.IndexOf(entry); if(index<0) return false;
         items.RemoveAt(index);
         bool saved=Save();
+        Bitmap icon;
         if(!saved) items.Insert(index,entry);
-        else if(icons.ContainsKey(entry.Path)) { icons[entry.Path].Dispose(); icons.Remove(entry.Path); }
-        hover=null; SetScroll(scroll);
+        else if(icons.TryGetValue(entry.Path,out icon)) {
+            icon.Dispose();
+            icons.Remove(entry.Path);
+        }
+        hover=null;
+        RefreshItemLayout();
         return saved;
     }
     void StopDesktopLayout() {
@@ -315,8 +326,21 @@ sealed partial class Shelf : Form
     Point Clamp(Point p) { return new Point(Math.Max(3,Math.Min(PanelWidth-TileW-3,p.X)),Math.Max(2,p.Y)); }
     Rectangle Box(Entry i) { return new Rectangle(i.Position,new Size(TileW,TileH)); }
     int MaxScroll() { return items.Count==0?0:Math.Max(0,items.Max(i=>i.Position.Y)+TileH+4-(PanelHeight-Header)); }
-    void SetScroll(int n) { scroll=Math.Max(0,Math.Min(MaxScroll(),n)); Invalidate(); }
-    Entry Hit(Point p) { return Logical(p).Y<Header?null:items.LastOrDefault(i=>Box(i).Contains(Canvas(p))); }
+    int ClampScroll(int position) { return Math.Max(0,Math.Min(MaxScroll(),position)); }
+    void RefreshItemLayout() {
+        scroll=ClampScroll(scroll);
+        Invalidate();
+    }
+    Entry Hit(Point client) {
+        var point=Logical(client);
+        if(point.Y<Header) return null;
+        point.Offset(0,scroll-Header);
+        for(int i=items.Count-1;i>=0;i--) {
+            var item=items[i];
+            if(Box(item).Contains(point)) return item;
+        }
+        return null;
+    }
     Point FreeSpot(Point wanted,Entry moving=null) {
         wanted=Clamp(wanted);
         Func<Point,bool> free=p=>!items.Any(i=>i!=moving && Box(i).IntersectsWith(new Rectangle(p,new Size(TileW,TileH))));
@@ -363,7 +387,7 @@ sealed partial class Shelf : Form
         int old=items.Count;
         foreach(var path in files) {
             if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,path)) || !(File.Exists(path)||Directory.Exists(path))) continue;
-            items.Add(new Entry { Path=path,Position=FreeSpot(p) });
+            items.Add(new Entry(path,FreeSpot(p)));
         }
         if(items.Count>old && !Save()) items.RemoveRange(old,items.Count-old);
     }
@@ -503,7 +527,10 @@ sealed partial class Shelf : Form
         base.OnMouseWheel(e);
         if(NotebookActive) { if(notebook.Visible) notebook.ScrollWheel(e.Delta); return; }
         if(drawerOpen || resizing!=ResizeEdge.None) return;
-        SetScroll(scroll-e.Delta/3);
+        int next=ClampScroll(scroll-e.Delta/3);
+        if(next==scroll) return;
+        scroll=next;
+        Invalidate();
     }
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);

@@ -250,7 +250,9 @@ sealed partial class Shelf
         ReleasePanelSurface();
         composition=false;
         SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
-        DockCorner(); maskVisible=null; UpdateMask(!obstructed);
+        bool docked=DockCorner();
+        maskVisible=null;
+        UpdateMask(docked && !obstructed);
         if(notebookMotion.Enabled) FinishNotebookFlip();
     }
     Rectangle PanelPixels(RectangleF region) {
@@ -490,8 +492,9 @@ sealed partial class Shelf
         }
         g.Restore(canvas);
         if(drawEffects) DrawMovingItem(g);
-        if(MaxScroll()>0) {
-            float view=PanelHeight-Header-13,extent=view+MaxScroll();
+        int overflow=MaxScroll();
+        if(overflow>0) {
+            float view=PanelHeight-Header-13,extent=view+overflow;
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {
                 pen.StartCap=pen.EndCap=LineCap.Round;
                 g.DrawLine(pen,PanelWidth-10,Header+3+view*scroll/extent,
@@ -506,9 +509,8 @@ sealed partial class Shelf
             using(var fill=new SolidBrush(Color.FromArgb((int)(26*alpha),Ice))) g.FillPath(fill,p);
         }
         g.DrawImage(ItemIcon(item.Path),new Rectangle(r.X+20,r.Y+2,32,32));
-        string name=System.IO.Path.GetFileName(item.Path);
-        if(item.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)) name=System.IO.Path.GetFileNameWithoutExtension(item.Path);
-        TextLine(g,string.IsNullOrEmpty(name)?item.Path:name,"Microsoft YaHei UI",11.5f,Ink,new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
+        TextLine(g,item.Label,"Microsoft YaHei UI",11.5f,Ink,
+            new RectangleF(r.X,r.Y+34,TileW,22),StringAlignment.Center);
     }
     Rectangle MovingItemPixels() {
         RectangleF bounds;

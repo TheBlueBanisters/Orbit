@@ -629,28 +629,28 @@ sealed partial class Shelf
             UpdateTaskDisplay(now,completed);
             if(completed) shelf.Notify(message+" · "+status);
         }
-        void UpdateTaskDisplay(DateTimeOffset now,bool animate) {
+        void UpdateTaskDisplay(DateTimeOffset now,bool transitionRequested) {
             string next=schedule.Status(now);
             float target=schedule.Running?1:0;
-            bool transition=animate && (next!=status || target!=rimTo);
+            float amount=target>0?schedule.Remaining(now):rimAmount;
+            bool changed=next!=status;
+            if(!changed && target==rimTo && amount==rimAmount) return;
+            bool transition=transitionRequested && (changed || target!=rimTo);
             if(transition && SystemInformation.IsMenuAnimationEnabled) {
-                previousStatus=next==status?null:status;
+                previousStatus=changed?status:null;
                 rimFrom=Mix(rimFrom,rimTo,TaskEase);
                 taskChange.Restart();
                 if(!frames.Enabled) frames.Start();
             } else if(transition) {
                 previousStatus=null; taskChange.Reset(); rimFrom=target;
             }
-            float amount=target>0?schedule.Remaining(now):rimAmount;
-            if(next!=status || target!=rimTo || amount!=rimAmount) {
-                bool changed=next!=status;
-                status=next; rimTo=target; rimAmount=amount;
-                if(changed) {
-                    SetStatusAccessibility();
-                    if(anchorHover) Cursor=AnchorCursor();
-                }
-                RefreshSurface();
+            status=next; rimTo=target; rimAmount=amount;
+            if(changed) {
+                SetStatusAccessibility();
+                if(anchorHover) Cursor=AnchorCursor();
             }
+            // The active frame timer already paints regular countdown updates.
+            if(transitionRequested || !frames.Enabled) RefreshSurface();
         }
         void Recall() {
             if(CanRecall) shelf.RequestSatelliteRecall(schedule,BeginRecall);
