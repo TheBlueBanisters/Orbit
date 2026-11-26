@@ -121,7 +121,6 @@ sealed partial class Shelf : Form
         if(!File.Exists(file)) return;
         try {
             var root=XElement.Load(file); theme=(string)root.Attribute("theme")=="day"?"day":"night";
-            satelliteHalo=(string)root.Attribute("satelliteStyle")!="classic";
             LoadPanelSize(root);
             foreach(var node in root.Elements("entry")) {
                 if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,node.Value))) continue;
@@ -134,7 +133,6 @@ sealed partial class Shelf : Form
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             var root=new XElement("orbit",new XAttribute("theme",theme),
-                new XAttribute("satelliteStyle",satelliteHalo?"halo":"classic"),
                 new XAttribute("panelWidth",preferredPanelSize.Width),new XAttribute("panelHeight",preferredPanelSize.Height),
                 items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
             root.Save(file+".tmp");

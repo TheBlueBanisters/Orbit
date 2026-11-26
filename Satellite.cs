@@ -18,7 +18,6 @@ sealed partial class Shelf
     readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
     SatelliteComposer composer;
     SatelliteReceiver receiver;
-    bool satelliteHalo=true;
     bool satelliteHover;
     int paletteCursor=1;
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -371,7 +370,7 @@ sealed partial class Shelf
         }
         bool Present(Point position,float orbitOpen=1) {
             var g=layer.Graphics;
-            backdrop.Paint(g,shelf.satelliteHalo,shelf.daylight);
+            backdrop.Paint(g,shelf.daylight);
             PaintReminderContents(g,orbitOpen);
             return layer.Present(Handle,position);
         }
@@ -383,13 +382,13 @@ sealed partial class Shelf
         }
         void PaintReminderContents(Graphics g,float orbitOpen=1) {
             var motion=Motion;
-            SatelliteLook.PaintRimSweep(g,face,Tone,shelf.daylight,motion);
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.satelliteHalo,shelf.daylight,orbitOpen);
+            SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.daylight,orbitOpen);
             PaintContents(g,face,1);
         }
         protected override void OnPaint(PaintEventArgs e) {
             SatelliteLook.Setup(e.Graphics,zoom);
-            SatelliteLook.PaintShell(e.Graphics,face,1,shelf.daylight,shelf.satelliteHalo?Tone:(Color?)null,true);
+            SatelliteLook.PaintShell(e.Graphics,face,1,shelf.daylight,Tone,true);
             PaintReminderContents(e.Graphics);
         }
         protected override void Dispose(bool disposing) {

@@ -229,10 +229,10 @@ sealed partial class Shelf
             if(underlay!=null) return;
             var g=e.Graphics;
             SatelliteLook.Setup(g,Zoom);
-            SatelliteLook.PaintShell(g,face,1,shelf.daylight,shelf.satelliteHalo?Tone:(Color?)null,true);
+            SatelliteLook.PaintShell(g,face,1,shelf.daylight,Tone,true);
             var motion=Motion;
-            SatelliteLook.PaintRimSweep(g,face,Tone,shelf.daylight,motion);
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.satelliteHalo,shelf.daylight);
+            SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.daylight);
             PaintEditor(g,face,1);
         }
         public void PaintEditor(Graphics g,RectangleF face,float opacity) {
@@ -470,13 +470,12 @@ sealed partial class Shelf
             }
             public bool Present(float orbitOpen=1) {
                 if(!layer.Available) return false;
-                bool halo=owner.shelf.satelliteHalo;
                 float daylight=owner.shelf.daylight;
                 var g=layer.Graphics;
-                backdrop.Paint(g,halo,daylight);
+                backdrop.Paint(g,daylight);
                 var motion=owner.Motion;
-                SatelliteLook.PaintRimSweep(g,face,tone,daylight,motion);
-                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,motion,halo,daylight,orbitOpen);
+                SatelliteLook.PaintRimReflection(g,face,tone,daylight,motion);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,motion,daylight,orbitOpen);
                 owner.PaintEditor(g,face,1);
                 return layer.Present(Handle,surfacePosition);
             }
@@ -824,13 +823,12 @@ sealed partial class Shelf
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
-            bool halo=shelf.satelliteHalo;
             float daylight=shelf.daylight;
-            SatelliteLook.PaintShell(g,face,shellAlpha,daylight,halo?tone:(Color?)null);
+            SatelliteLook.PaintShell(g,face,shellAlpha,daylight,tone);
             var motion=(reminder==null?draftMotion:reminder.Motion).Fade(shellAlpha);
-            SatelliteLook.PaintRimSweep(g,face,tone,daylight,motion);
+            SatelliteLook.PaintRimReflection(g,face,tone,daylight,motion);
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,motion,halo,daylight,orbitOpen);
+            SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(mode==SatelliteMotion.Launch) draft.PaintEditor(g,face,contentAlpha);
             else if(draftFont!=null)
