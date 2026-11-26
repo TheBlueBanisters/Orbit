@@ -159,16 +159,15 @@ sealed partial class Shelf
         } else if(returningSatellites.Add(schedule)) begin();
     }
     bool CanStartNextRecall() {
-        if(returningSatellites.Count>1) return false;
-        bool handoff=false;
+        int launched=0;
         foreach(var flight in satelliteFlights) {
             var schedule=flight.RecallSchedule;
             if(schedule==null) continue;
-            if(handoff || !flight.CanHandOff || !returningSatellites.Contains(schedule)) return false;
-            handoff=true;
+            if(!flight.HasLaunched || !returningSatellites.Contains(schedule)) return false;
+            launched++;
         }
         // A satellite retracting its time panel has yet to start its flight.
-        return returningSatellites.Count==0 || handoff;
+        return launched==returningSatellites.Count;
     }
     void AdvanceSatelliteRecalls() {
         recallAdvanceQueued=false;
@@ -206,7 +205,7 @@ sealed partial class Shelf
         }
         var flight=new SatelliteFlight(this,mode,zoom,from,to,origin,tone,item,surface,draft);
         SatelliteReceiver destination=null;
-        Action prepareVortex=null;
+        Action prepareArrival=null;
         bool vortexPrepared=false;
         if(mode==SatelliteMotion.Recall) {
             if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
@@ -215,14 +214,16 @@ sealed partial class Shelf
             }
             destination=receiver;
             destination.WaitForSatellite();
-            if(item!=null && item.Expired) {
-                prepareVortex=delegate {
+            bool overdue=item!=null && item.Expired;
+            if(recallingAll) {
+                prepareArrival=delegate {
                     if(destination.IsDisposed) return;
-                    destination.OpenVortex();
-                    vortexPrepared=true;
+                    destination.PrepareArrival(overdue);
+                    vortexPrepared=overdue;
                 };
-                // Open near arrival during a batch so that earlier impacts remain visible.
-                if(!recallingAll) { prepareVortex(); prepareVortex=null; }
+            } else if(overdue && !destination.IsDisposed) {
+                destination.OpenVortex();
+                vortexPrepared=true;
             }
         }
         satelliteFlights.Add(flight);
@@ -231,7 +232,7 @@ sealed partial class Shelf
             if(destination!=null && !destination.IsDisposed) destination.Receive(tone,reached,vortexPrepared);
             finish();
             QueueNextSatelliteRecall();
-        },prepareVortex);
+        },prepareArrival);
     }
     void RefreshSatellites() {
         foreach(var draft in drafts) draft.RefreshAppearance();

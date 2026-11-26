@@ -209,7 +209,7 @@ sealed partial class Shelf
             previous=next;
         }
     }
-    void PaintIntakeSurge(Graphics g,PointF center,double bearing,float milliseconds,Color? accent=null) {
+    void PaintIntakeSurge(Graphics g,PointF center,double bearing,float milliseconds,Color? accent=null,float strength=1) {
         var seaGlass=accent.HasValue?ParticleColor(accent.Value,Color.FromArgb(255,218,224),.28f):
             ThemeColor(0x9ce9da,0x398a8c);
         var twilight=accent.HasValue?ParticleColor(accent.Value,Color.FromArgb(54,24,48),.56f):
@@ -222,7 +222,7 @@ sealed partial class Shelf
                 var flow=particle;
                 flow.Angle+=(float)bearing;
                 var tint=ParticleColor(twilight,seaGlass,Fraction(particle.Light*particle.Phase+.25f));
-                PaintInfallTrail(g,line,glow,center,flow,t,tint,1.17f);
+                PaintInfallTrail(g,line,glow,center,flow,t,tint,1.17f*strength);
             }
         }
     }
