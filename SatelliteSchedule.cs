@@ -1,0 +1,342 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Windows.Forms;
+
+sealed partial class Shelf
+{
+    enum SatelliteTaskMode { Reminder, Timer, Deadline }
+
+    sealed class SatelliteSchedule
+    {
+        public SatelliteTaskMode Mode { get; private set; }
+        public DateTimeOffset End { get; private set; }
+        public bool Running { get { return End!=default(DateTimeOffset) && !finished; } }
+        DateTimeOffset start;
+        bool finished;
+
+        public void Next() {
+            Mode=(SatelliteTaskMode)(((int)Mode+1)%3);
+            End=default(DateTimeOffset);
+            finished=false;
+        }
+        public void Start(DateTimeOffset now,DateTimeOffset end) {
+            start=now; End=end; finished=false;
+        }
+        public bool Complete(DateTimeOffset now) {
+            if(!Running || now<End) return false;
+            finished=true;
+            return true;
+        }
+        public float Remaining(DateTimeOffset now) {
+            return Running?Fraction((float)((End-now).TotalSeconds/(End-start).TotalSeconds)):0;
+        }
+        public string Status(DateTimeOffset now) {
+            if(Mode==SatelliteTaskMode.Reminder) return SatelliteLook.StatusText;
+            if(Mode==SatelliteTaskMode.Deadline)
+                return finished?"已到截止时间":Running?"截止 "+End.ToString("HH:mm",CultureInfo.InvariantCulture):"设置今日截止";
+            if(finished) return "定时结束";
+            if(!Running) return "选择定时时长";
+            var left=(int)Math.Ceiling(Math.Max(0,(End-now).TotalSeconds));
+            return string.Format(CultureInfo.InvariantCulture,"剩余 {0:00}:{1:00}",left/60,left%60);
+        }
+        public static string ValidateDeadline(string text,DateTimeOffset now,TimeZoneInfo zone,out DateTimeOffset end) {
+            end=default(DateTimeOffset);
+            DateTime time;
+            if(!DateTime.TryParseExact(text.Trim().Replace('：',':'),"H:mm",CultureInfo.InvariantCulture,
+                DateTimeStyles.None,out time)) return "请输入有效时间，例如 21:30";
+            var wall=DateTime.SpecifyKind(now.Date+time.TimeOfDay,DateTimeKind.Unspecified);
+            if(wall<=now.DateTime) return "请选择今天尚未到达的时间";
+            if(zone.IsInvalidTime(wall)) return "当地时钟会跳过这个时间";
+            end=new DateTimeOffset(wall,zone.GetUtcOffset(wall));
+            return end>now?null:"请选择今天尚未到达的时间";
+        }
+        public static string SuggestedDeadline(DateTimeOffset now) {
+            var next=now.AddMinutes(30);
+            var last=now.Date.AddHours(23).AddMinutes(59);
+            var pick=next.DateTime<last?next.DateTime:last;
+            pick=new DateTime(pick.Year,pick.Month,pick.Day,pick.Hour,pick.Minute,0);
+            return pick>now.DateTime?pick.ToString("HH:mm",CultureInfo.InvariantCulture):"";
+        }
+    }
+
+    sealed class DeadlineRim : IDisposable
+    {
+        readonly GraphicsPath track=new GraphicsPath(), fill=new GraphicsPath();
+        readonly PointF[] points;
+        readonly float[] distances;
+        readonly float perimeter;
+        float last=-1;
+
+        public DeadlineRim(RectangleF rim,float r) {
+            float d=2*r;
+            track.AddLine(Center(rim).X,rim.Top,rim.Right-r,rim.Top);
+            track.AddArc(rim.Right-d,rim.Top,d,d,270,90);
+            track.AddArc(rim.Right-d,rim.Bottom-d,d,d,0,90);
+            track.AddArc(rim.Left,rim.Bottom-d,d,d,90,90);
+            track.AddArc(rim.Left,rim.Top,d,d,180,90);
+            track.AddLine(rim.Left+r,rim.Top,Center(rim).X,rim.Top);
+            track.CloseFigure();
+            using(var segments=(GraphicsPath)track.Clone()) {
+                segments.Flatten(null,.12f);
+                points=segments.PathPoints;
+            }
+            distances=new float[points.Length];
+            for(int i=1;i<points.Length;i++) {
+                float dx=points[i].X-points[i-1].X,dy=points[i].Y-points[i-1].Y;
+                distances[i]=distances[i-1]+(float)Math.Sqrt(dx*dx+dy*dy);
+            }
+            perimeter=distances[distances.Length-1];
+        }
+        void SetFill(float amount) {
+            if(last>=0 && Math.Abs(last-amount)<.0003f) return;
+            last=amount; fill.Reset();
+            float stop=perimeter*amount;
+            for(int i=1;i<points.Length;i++) {
+                if(distances[i]<=stop) { fill.AddLine(points[i-1],points[i]); continue; }
+                var a=points[i-1]; var b=points[i];
+                float t=(stop-distances[i-1])/(distances[i]-distances[i-1]);
+                if(t>0) fill.AddLine(a,new PointF(Mix(a.X,b.X,t),Mix(a.Y,b.Y,t)));
+                break;
+            }
+        }
+        public void Paint(Graphics g,Color tone,float daylight,float amount,float opacity) {
+            if(opacity<.005f) return;
+            var ink=SatelliteLook.StatusInk(tone,daylight);
+            var light=SatelliteLook.OrbitColor(tone);
+            var stroke=Color.FromArgb((ink.R+light.R)/2,(ink.G+light.G)/2,(ink.B+light.B)/2);
+            using(var basePen=new Pen(Alpha(ink,.27f*opacity),1.15f)) g.DrawPath(basePen,track);
+            if(amount<=0) return;
+            SetFill(amount);
+            var path=amount>=.999f?track:fill;
+            using(var halo=new Pen(Alpha(light,.20f*opacity),4.5f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
+            using(var center=new Pen(Alpha(stroke,.98f*opacity),1.7f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+                g.DrawPath(halo,path); g.DrawPath(center,path);
+            }
+        }
+        public void Dispose() { track.Dispose(); fill.Dispose(); }
+    }
+
+    sealed class SatelliteScheduleEditor : Form
+    {
+        const int LogicalWidth=216;
+        static readonly int[] Minutes={30,90,120};
+        readonly Shelf shelf;
+        readonly Color tone;
+        readonly float scale;
+        readonly Font ui,clock;
+        readonly Label title=new Label(), hint=new Label();
+        readonly TextBox time=new TextBox();
+        readonly ScheduleButton[] presets=new ScheduleButton[Minutes.Length];
+        readonly ScheduleButton confirm=new ScheduleButton(true);
+        readonly Timer frames=new Timer { Interval=16 };
+        readonly Stopwatch elapsed=new Stopwatch();
+        readonly Action<int> selectTimer;
+        readonly Func<string,string> setDeadline;
+        readonly Action dismissed;
+        Point resting;
+        int direction;
+        double from;
+        bool open,error;
+        SatelliteTaskMode mode;
+        Color fieldColor;
+
+        public SatelliteScheduleEditor(Shelf shelf,Color tone,float scale,Action<int> selectTimer,
+            Func<string,string> setDeadline,Action dismissed) {
+            this.shelf=shelf; this.tone=tone; this.scale=scale;
+            this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed;
+            ui=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+            clock=new Font("Segoe UI",16*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+            Text="Orbit 卫星任务";
+            FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual; TopMost=true;
+            ShowInTaskbar=false; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
+            Font=ui;
+            title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
+            hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
+            time.BorderStyle=BorderStyle.None; time.Font=clock; time.TextAlign=HorizontalAlignment.Center;
+            time.AccessibleName="今日截止时间，24 小时制"; time.ImeMode=ImeMode.Disable;
+            time.MaxLength=16; time.TabIndex=0;
+            time.GotFocus+=delegate { Invalidate(); };
+            time.LostFocus+=delegate { Invalidate(); };
+            time.TextChanged+=delegate { if(error) DisplayHint(null); };
+            confirm.Text="确定"; confirm.TabIndex=1; confirm.Click+=delegate { SubmitDeadline(); };
+            Controls.AddRange(new Control[]{title,hint,time,confirm});
+            for(int i=0;i<Minutes.Length;i++) {
+                int duration=Minutes[i];
+                var button=new ScheduleButton(false) {
+                    Text=duration+" 分钟", AccessibleName=duration+" 分钟", TabIndex=i
+                };
+                button.Click+=delegate { if(open) this.selectTimer(duration); };
+                presets[i]=button;
+                Controls.Add(button);
+            }
+            frames.Tick+=delegate { PaintEntrance(); };
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get { var cp=base.CreateParams; cp.ExStyle|=0x80; return cp; }
+        }
+        int Pixels(float n) { return (int)Math.Round(n*scale); }
+        Rectangle Row(float x,float y,float w,float h) {
+            return Rectangle.FromLTRB(Pixels(x),Pixels(y),Pixels(x+w),Pixels(y+h));
+        }
+        void DisplayHint(string failure) {
+            error=failure!=null;
+            hint.Text=failure??"24 小时制  ·  仅限今天";
+            time.AccessibleDescription=failure;
+            ApplyTheme();
+        }
+        void SubmitDeadline() {
+            if(!open || mode!=SatelliteTaskMode.Deadline) return;
+            string failure=setDeadline(time.Text);
+            if(failure!=null) {
+                DisplayHint(failure); time.Focus();
+            }
+        }
+        public void Open(Form owner,SatelliteTaskMode next,RectangleF anchor,string selected) {
+            bool wasOpen=Visible;
+            bool deadline=next==SatelliteTaskMode.Deadline;
+            open=true; mode=next;
+            SuspendLayout();
+            ClientSize=new Size(Pixels(LogicalWidth),Pixels(deadline?98:76));
+            var border=new RectangleF(0,0,ClientSize.Width,ClientSize.Height);
+            using(var shape=Rounded(border,10*scale)) Region=new Region(shape);
+            title.Text=deadline?"今日截止":"定时任务";
+            title.Bounds=Row(32,7,172,22);
+            hint.Bounds=Row(12,70,192,19);
+            var edit=Row(12,35,119,29);
+            var height=time.PreferredHeight;
+            time.Bounds=new Rectangle(edit.Left+Pixels(7),edit.Top+(edit.Height-height)/2,edit.Width-Pixels(14),height);
+            confirm.Bounds=Row(140,35,64,29);
+            if(deadline) {
+                time.Text=selected;
+                time.AccessibleDescription=null;
+                error=false;
+                hint.Text=selected.Length==0?"今天已无可选时间":"24 小时制  ·  仅限今天";
+            }
+            hint.Visible=time.Visible=confirm.Visible=deadline;
+            for(int i=0;i<presets.Length;i++) {
+                presets[i].Bounds=Row(12+i*66,34,60,29);
+                presets[i].Visible=!deadline;
+            }
+            AcceptButton=deadline?confirm:null;
+            ActiveControl=deadline?(Control)time:presets[0];
+            ResumeLayout(false);
+            ApplyTheme();
+            Follow(anchor);
+            bool animate=SystemInformation.IsMenuAnimationEnabled;
+            from=wasOpen?Math.Min(Opacity,.72):.15;
+            Opacity=animate?from:1;
+            if(!wasOpen) Show(owner);
+            if(deadline) time.Select(time.TextLength,0);
+            if(animate) { elapsed.Restart(); frames.Start(); PaintEntrance(); }
+            else { frames.Stop(); Location=resting; }
+        }
+        public void Follow(RectangleF face) {
+            if(!open) return;
+            var bounds=Rectangle.Round(face);
+            var work=Screen.FromRectangle(bounds).WorkingArea;
+            int gap=Pixels(7);
+            direction=bounds.Bottom+gap+Height<=work.Bottom?1:-1;
+            int y=direction>0?bounds.Bottom+gap:bounds.Top-gap-Height;
+            resting=PositionInside(new Point(bounds.Left+Pixels(18),y),work,Size);
+            if(!frames.Enabled) Location=resting;
+        }
+        public void Dismiss(bool animate) {
+            if(!open && animate) return;
+            open=false;
+            if(!Visible) return;
+            if(animate && SystemInformation.IsMenuAnimationEnabled) {
+                from=Opacity; elapsed.Restart(); frames.Start();
+            } else { frames.Stop(); Hide(); }
+        }
+        void PaintEntrance() {
+            float t=Fraction(elapsed.ElapsedMilliseconds/(open?175f:125f));
+            float eased=open?1-(1-t)*(1-t)*(1-t):Smooth(t);
+            Opacity=Mix((float)from,open?1:.06f,eased);
+            int offset=Pixels((float)(1-Opacity)*6);
+            Location=new Point(resting.X,resting.Y-direction*offset);
+            if(t<1) return;
+            frames.Stop();
+            if(!open) Hide();
+        }
+        public void ApplyTheme() {
+            BackColor=shelf.ThemeColor(0x222931,0xf1f6f9);
+            fieldColor=shelf.ThemeColor(0x2b343e,0xfbfdff);
+            ForeColor=shelf.Ink; title.ForeColor=shelf.Ink;
+            hint.ForeColor=error?shelf.ThemeColor(0xf1a8a2,0x9c3934):shelf.Muted;
+            time.BackColor=fieldColor; time.ForeColor=shelf.Ink;
+            Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
+            foreach(var button in presets) if(button!=null) button.SetColors(shelf.Ink,accent,fieldColor,shelf.IsDay);
+            confirm.SetColors(shelf.Ink,accent,fieldColor,shelf.IsDay);
+            Invalidate();
+        }
+        protected override bool ProcessCmdKey(ref Message msg,Keys data) {
+            if(data==Keys.Escape) { dismissed(); return true; }
+            return base.ProcessCmdKey(ref msg,data);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            var g=e.Graphics; SatelliteLook.Setup(g,scale);
+            var frame=new RectangleF(.5f/scale,.5f/scale,(Width-1)/scale,(Height-1)/scale);
+            using(var shell=Rounded(frame,10))
+            using(var edge=new Pen(Color.FromArgb(55,shelf.Muted),1/scale)) g.DrawPath(edge,shell);
+            Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
+            using(var pen=new Pen(accent,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+                if(mode==SatelliteTaskMode.Deadline) {
+                    g.DrawLine(pen,15,12,15,23);
+                    g.DrawLines(pen,new[]{new PointF(15,12),new PointF(24,12),new PointF(21,15.5f),
+                        new PointF(24,19),new PointF(15,19)});
+                } else {
+                    g.DrawEllipse(pen,13.5f,11.5f,12,12);
+                    g.DrawLines(pen,new[]{new PointF(19.5f,14.5f),new PointF(19.5f,17.5f),new PointF(22,18.5f)});
+                }
+            }
+            if(mode!=SatelliteTaskMode.Deadline) return;
+            using(var box=Rounded(new RectangleF(12,35,119,29),6))
+            using(var interior=new SolidBrush(fieldColor))
+            using(var edge=new Pen(error?hint.ForeColor:time.Focused?accent:Color.FromArgb(65,shelf.Muted),1/scale)) {
+                g.FillPath(interior,box); g.DrawPath(edge,box);
+            }
+        }
+        protected override void Dispose(bool disposing) {
+            base.Dispose(disposing);
+            if(disposing) { frames.Dispose(); ui.Dispose(); clock.Dispose(); }
+        }
+
+        sealed class ScheduleButton : Button
+        {
+            readonly bool primary;
+            Color ink,accent,field;
+            bool day,hover,pressed;
+            public ScheduleButton(bool primary) {
+                this.primary=primary;
+                FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
+                Cursor=Cursors.Hand; UseVisualStyleBackColor=false;
+            }
+            public void SetColors(Color ink,Color accent,Color field,bool day) {
+                this.ink=ink; this.accent=accent; this.field=field; this.day=day;
+                Invalidate();
+            }
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover=true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover=pressed=false; Invalidate(); }
+            protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed=true; Invalidate(); }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); pressed=false; Invalidate(); }
+            protected override void OnPaint(PaintEventArgs e) {
+                var g=e.Graphics; g.Clear(Parent.BackColor); g.SmoothingMode=SmoothingMode.AntiAlias;
+                var rect=new RectangleF(.6f,.6f,Width-1.2f,Height-1.2f);
+                var mask=Color.FromArgb(pressed?82:hover?47:primary?35:0,accent);
+                using(var path=Rounded(rect,Math.Min(9,Height*.23f)))
+                using(var baseInk=new SolidBrush(field))
+                using(var activeInk=new SolidBrush(mask))
+                using(var edge=new Pen(Focused?accent:Color.FromArgb(primary?125:day?45:60,primary?accent:ink),1)) {
+                    g.FillPath(baseInk,path); g.FillPath(activeInk,path); g.DrawPath(edge,path);
+                }
+                TextRenderer.DrawText(g,Text,Font,ClientRectangle,primary?accent:ink,
+                    TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.NoPadding);
+            }
+        }
+    }
+}

@@ -16,6 +16,7 @@ sealed partial class Shelf
         readonly ConfirmButton confirm;
         Font inputFont;
         readonly ToolTip hints=new ToolTip();
+        SatelliteCursor starCursor;
         readonly Stopwatch orbit=new Stopwatch();
         readonly SatelliteDraftMotion draftMotion=new SatelliteDraftMotion();
         readonly Timer frames=new Timer { Interval=IdleFrameMs };
@@ -32,6 +33,12 @@ sealed partial class Shelf
         public float Zoom { get; private set; }
         public Color Tone { get; private set; }
         public string ReminderText { get { return input.Text.Trim(); } }
+        Cursor StarPointer {
+            get {
+                if(starCursor==null) starCursor=new SatelliteCursor(Tone,Zoom);
+                return starCursor.Pointer;
+            }
+        }
         public float ReminderSize { get { return inputSize; } }
         public Rectangle PlacementBounds {
             get { var bounds=Bounds; bounds.Inflate(shadowPad,shadowPad); return bounds; }
@@ -45,7 +52,7 @@ sealed partial class Shelf
             Zoom=SatelliteLook.FitZoom(work,scale);
             shadowPad=(int)Math.Ceiling(SatelliteLook.ShadowPad*Zoom);
             Tone=tone;
-            Text="创建游离卫星"; AccessibleName=Text;
+            Text="创建游离卫星"; AccessibleName=Text; AccessibleDescription=SatelliteLook.DraftStatusText;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             ClientSize=new Size(Px(SatelliteLook.Width),Px(SatelliteLook.Height));
@@ -224,7 +231,7 @@ sealed partial class Shelf
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if(underlay==null) {
-                Cursor=IsDragPoint(face,e.Location)?Cursors.SizeAll:Cursors.Default;
+                Cursor=IsDragPoint(face,e.Location)?StarPointer:Cursors.Default;
                 MoveStar();
             }
         }
@@ -255,9 +262,8 @@ sealed partial class Shelf
                 var textOrigin=new PointF(input.Left/Zoom+face.Left-this.face.Left,input.Top/Zoom+face.Top-this.face.Top);
                 input.PaintInline(g,textOrigin,Zoom,opacity);
             }
-            float titleBottom=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight)+SatelliteLook.TitleLineHeight;
-            SatelliteLook.PaintStatus(g,new PointF(face.Left+SatelliteLook.TextStart+1,titleBottom+SatelliteLook.LineGap),
-                Tone,opacity,daylight);
+            var status=SatelliteLook.StatusPosition(face,SatelliteLook.TitleLineHeight);
+            SatelliteLook.PaintStatus(g,status,SatelliteLook.DraftStatusText,Tone,opacity,daylight);
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
             checkCenter.Y+=face.Top-this.face.Top;
@@ -268,6 +274,7 @@ sealed partial class Shelf
             if(disposing) {
                 frames.Dispose(); hints.Dispose();
                 if(underlay!=null) underlay.Dispose();
+                if(starCursor!=null) starCursor.Dispose();
                 if(inputFont!=null) inputFont.Dispose();
             }
         }
@@ -456,7 +463,7 @@ sealed partial class Shelf
             }
             protected override void OnMouseMove(MouseEventArgs e) {
                 base.OnMouseMove(e);
-                Cursor=Cursors.SizeAll;
+                Cursor=owner.StarPointer;
                 if(Capture) owner.MoveStar();
             }
             protected override void OnMouseUp(MouseEventArgs e) {
@@ -850,8 +857,11 @@ sealed partial class Shelf
             SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(mode==SatelliteMotion.Launch) draft.PaintEditor(g,face,contentAlpha);
-            else if(draftFont!=null)
-                SatelliteLook.PaintInfo(g,face,draftText,draftFont,tone,SatelliteLook.TitleLineHeight,contentAlpha,daylight);
+            else if(draftFont!=null) {
+                SatelliteLook.PaintTitle(g,face,draftText,draftFont,SatelliteLook.TitleLineHeight,contentAlpha,daylight);
+                var status=SatelliteLook.StatusPosition(face,SatelliteLook.TitleLineHeight);
+                SatelliteLook.PaintStatus(g,status,SatelliteLook.DraftStatusText,tone,contentAlpha,daylight);
+            }
             bool presented=layer.Present(surface.Handle,position);
             if(!presented || done) Finish(presented && done);
         }

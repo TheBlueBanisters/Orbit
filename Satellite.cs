@@ -16,6 +16,7 @@ sealed partial class Shelf
     readonly List<SatelliteComposer> drafts=new List<SatelliteComposer>();
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
     readonly Timer satelliteButtonFrames=new Timer { Interval=NormalSatelliteFrameMs };
+    readonly Timer satelliteScheduleTicks=new Timer { Interval=250 };
     readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
     SatelliteReceiver receiver;
     bool satelliteHover;
@@ -49,6 +50,11 @@ sealed partial class Shelf
         return p.Y>=0 && p.Y<Header && p.X>=PanelWidth-82 && p.X<PanelWidth-45;
     }
     void InitializeSatelliteButton() {
+        satelliteScheduleTicks.Tick+=delegate {
+            var now=DateTimeOffset.Now;
+            foreach(var item in satellites) item.CheckSchedule(now);
+            UpdateSatelliteScheduleTimer();
+        };
         satelliteButtonFrames.Tick+=delegate {
             if(recyclerClockRunning || WindowFromPoint(SatelliteOrigin())!=Handle) return;
             if(composition) QueueFrame(true);
@@ -57,7 +63,7 @@ sealed partial class Shelf
     }
     void UpdateSatelliteButtonTimer() {
         if(!ready) return;
-        satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
+        satelliteButtonFrames.Enabled=!NotebookActive && Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
         UpdateRecyclerClock();
     }
     Rectangle SatelliteGlyphBounds() {
@@ -117,7 +123,7 @@ sealed partial class Shelf
         satellite.Place(work,draft.Zoom,Point.Round(Center(from)),draft);
         drafts.Remove(draft);
         satellites.Add(satellite);
-        satellite.FormClosed+=delegate { satellites.Remove(satellite); Invalidate(); };
+        satellite.FormClosed+=delegate { satellites.Remove(satellite); UpdateSatelliteScheduleTimer(); Invalidate(); };
         FlySatellite(SatelliteMotion.Deploy,draft.Zoom,from,satellite.FaceOnScreen,Point.Empty,draft.Tone,
             satellite,satellite.Land,satellite.PrepareLanding());
         draft.Close();
@@ -154,9 +160,13 @@ sealed partial class Shelf
     }
     void RefreshSatellites() {
         foreach(var draft in drafts) draft.RefreshAppearance();
-        foreach(var satellite in satellites) satellite.RefreshSurface();
+        foreach(var satellite in satellites) satellite.RefreshAppearance();
+    }
+    void UpdateSatelliteScheduleTimer() {
+        satelliteScheduleTicks.Enabled=satellites.Exists(item=>item.HasSchedule);
     }
     void CloseSatellites() {
+        satelliteScheduleTicks.Dispose();
         foreach(var flight in satelliteFlights.ToArray()) flight.Dispose();
         satelliteFlights.Clear();
         if(receiver!=null) { receiver.Dispose(); receiver=null; }
@@ -215,6 +225,15 @@ sealed partial class Shelf
         readonly Stopwatch orbit=new Stopwatch();
         readonly RecallTaps taps=new RecallTaps();
         readonly ToolTip anchorHelp=new ToolTip();
+        readonly Stopwatch taskChange=new Stopwatch();
+        readonly SatelliteSchedule schedule=new SatelliteSchedule();
+        SatelliteScheduleEditor scheduleEditor;
+        SatelliteCursor starCursor;
+        DeadlineRim deadlineRim;
+        string status=SatelliteLook.StatusText,previousStatus;
+        float rimFrom,rimTo,rimAmount;
+        bool statusHover;
+        public bool HasSchedule { get { return !recalling && schedule.Running; } }
         Point down,windowStart;
         bool pressed,targetPressed,moved,anchorHover,recalling;
         bool landing;
@@ -234,7 +253,10 @@ sealed partial class Shelf
             Text="Orbit 游离卫星"; AccessibleName=message; AccessibleDescription=SatelliteLook.StatusText;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
             TopMost=true; StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
-            frames.Tick+=delegate { RefreshSurface(); };
+            frames.Tick+=delegate {
+                RefreshSurface();
+                if(!layer.Available && TaskEase>=1) frames.Stop();
+            };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
@@ -276,6 +298,8 @@ sealed partial class Shelf
             float height=Math.Max(SatelliteLook.Height,textHeight+SatelliteLook.LineGap+SatelliteLook.StatusLineHeight+14);
             float pad=SatelliteLook.ShadowPad;
             face=new RectangleF(pad,pad,width,height);
+            var track=face; track.Inflate(-1.1f,-1.1f);
+            deadlineRim=new DeadlineRim(track,SatelliteLook.Corner(face)-1.1f);
             ClientSize=new Size((int)Math.Ceiling((width+2*pad)*zoom),(int)Math.Ceiling((height+2*pad)*zoom));
             var preferred=new Point(center.X-Width/2,center.Y-Height/2-(int)(52*zoom));
             Location=shelf.FindSatelliteAnchor(work,ClientSize,preferred,zoom,source);
@@ -298,6 +322,7 @@ sealed partial class Shelf
             parkedBounds.Location=location;
             if(!layer.Available) Location=location;
             else if(!layer.Present(Handle,location)) FallbackSurface();
+            if(scheduleEditor!=null) scheduleEditor.Follow(FaceOnScreen);
         }
         public Form PrepareLanding() {
             if(!layer.Available) return null;
@@ -323,7 +348,13 @@ sealed partial class Shelf
         bool OverCore(Point p,float radius) { return SatelliteLook.IsOnCore(face,Logical(p),radius); }
         bool OverAnchor(Point p) { return OverCore(p,SatelliteLook.CoreRadius*SatelliteLook.OrbitReach+3); }
         bool OverTarget(Point p) { return OverCore(p,SatelliteLook.TargetRadius+2); }
+        bool OverStatus(Point p) {
+            if(schedule.Mode==SatelliteTaskMode.Reminder) return false;
+            var start=SatelliteLook.StatusPosition(face,textHeight);
+            return new RectangleF(start.X,start.Y,face.Right-start.X,SatelliteLook.StatusLineHeight).Contains(Logical(p));
+        }
         protected override void WndProc(ref Message m) {
+            if(m.Msg==0x007b) return;
             if(layer!=null && layer.Available) {
                 if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
                 if(m.Msg==0x0084 && !pressed) {
@@ -350,37 +381,128 @@ sealed partial class Shelf
                 MoveAnchor(windowStart+delta);
                 return;
             }
-            SetHover(OverAnchor(e.Location));
+            SetHover(OverAnchor(e.Location),OverStatus(e.Location));
         }
-        void SetHover(bool anchor) {
-            if(anchor==anchorHover) return;
-            anchorHover=anchor;
-            Cursor=anchor?Cursors.SizeAll:Cursors.Default;
-            anchorHelp.SetToolTip(this,anchor?"拖动星核移动 · 快速点击同心圆 3 次回收":null);
+        void SetHover(bool anchor,bool task) {
+            if(anchor==anchorHover && task==statusHover) return;
+            anchorHover=anchor; statusHover=task;
+            if(anchor && starCursor==null) starCursor=new SatelliteCursor(Tone,zoom);
+            Cursor=anchor?starCursor.Pointer:task?Cursors.Hand:Cursors.Default;
+            anchorHelp.SetToolTip(this,anchor?"拖动星核移动 · 右键切换任务 · 连点 3 次回收":
+                task?"点击调整时间":null);
         }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false,false); }
         protected override void OnMouseCaptureChanged(EventArgs e) {
             base.OnMouseCaptureChanged(e);
             if(!Capture) pressed=false;
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
-            if(recalling || e.Button!=MouseButtons.Left || !pressed) return;
+            if(recalling || landing) return;
+            if(e.Button==MouseButtons.Right && !pressed && OverAnchor(e.Location)) { CycleTask(); return; }
+            if(e.Button!=MouseButtons.Left) return;
+            if(!pressed) {
+                if(OverStatus(e.Location)) OpenScheduleEditor();
+                return;
+            }
             if(moved) MoveAnchor(windowStart+((Size)Cursor.Position-(Size)down));
             pressed=false; Capture=false;
             if(moved || !targetPressed || !OverTarget(e.Location)) { taps.Clear(); return; }
             if(taps.Register()) Recall();
         }
+        float TaskEase {
+            get { return taskChange.IsRunning?Smooth(Fraction(taskChange.ElapsedMilliseconds/190f)):1; }
+        }
+        void CycleTask() {
+            taps.Clear(); anchorHelp.Hide(this);
+            schedule.Next();
+            UpdateTaskDisplay(DateTimeOffset.Now,true);
+            shelf.UpdateSatelliteScheduleTimer();
+            if(schedule.Mode==SatelliteTaskMode.Reminder) DismissScheduleEditor(true);
+            else OpenScheduleEditor();
+        }
+        void OpenScheduleEditor() {
+            if(scheduleEditor==null)
+                scheduleEditor=new SatelliteScheduleEditor(shelf,Tone,zoom,StartTimer,StartDeadline,
+                    delegate { DismissScheduleEditor(true); });
+            var now=DateTimeOffset.Now;
+            string selected=schedule.Running?schedule.End.ToString("HH:mm",System.Globalization.CultureInfo.InvariantCulture):
+                SatelliteSchedule.SuggestedDeadline(now);
+            scheduleEditor.Open(this,schedule.Mode,FaceOnScreen,selected);
+        }
+        void DismissScheduleEditor(bool animate) {
+            if(scheduleEditor!=null) scheduleEditor.Dismiss(animate);
+        }
+        void StartTimer(int minutes) {
+            var now=DateTimeOffset.Now;
+            StartSchedule(now,now.AddMinutes(minutes));
+        }
+        string StartDeadline(string time) {
+            var now=DateTimeOffset.Now;
+            DateTimeOffset end;
+            string error=SatelliteSchedule.ValidateDeadline(time,now,TimeZoneInfo.Local,out end);
+            if(error==null) StartSchedule(now,end);
+            return error;
+        }
+        void StartSchedule(DateTimeOffset now,DateTimeOffset end) {
+            schedule.Start(now,end);
+            UpdateTaskDisplay(now,true);
+            DismissScheduleEditor(true);
+            shelf.UpdateSatelliteScheduleTimer();
+        }
+        public void CheckSchedule(DateTimeOffset now) {
+            if(!HasSchedule) return;
+            bool completed=schedule.Complete(now);
+            UpdateTaskDisplay(now,completed);
+            if(completed) shelf.Notify(message+" · "+status);
+        }
+        void UpdateTaskDisplay(DateTimeOffset now,bool animate) {
+            string next=schedule.Status(now);
+            float target=schedule.Mode==SatelliteTaskMode.Deadline && schedule.Running?1:0;
+            bool transition=animate && (next!=status || target!=rimTo);
+            if(transition && SystemInformation.IsMenuAnimationEnabled) {
+                previousStatus=next==status?null:status;
+                rimFrom=Mix(rimFrom,rimTo,TaskEase);
+                taskChange.Restart();
+                if(!frames.Enabled) frames.Start();
+            } else if(transition) {
+                previousStatus=null; taskChange.Reset(); rimFrom=target;
+            }
+            float amount=target>0?schedule.Remaining(now):rimAmount;
+            if(next!=status || target!=rimTo || amount!=rimAmount) {
+                if(next!=status) AccessibleDescription=next;
+                status=next; rimTo=target; rimAmount=amount;
+                RefreshSurface();
+            }
+        }
         void Recall() {
             if(recalling) return;
             recalling=true;
+            DismissScheduleEditor(false);
+            shelf.UpdateSatelliteScheduleTimer();
             frames.Stop(); anchorHelp.Hide(this);
             var from=FaceOnScreen;
             shelf.FlySatellite(SatelliteMotion.Recall,zoom,from,from,shelf.SatelliteOrigin(),Tone,this,Close);
             if(!IsDisposed) Hide();
         }
         public void PaintContents(Graphics g,RectangleF bounds,float opacity) {
-            SatelliteLook.PaintInfo(g,bounds,message,titleFont,Tone,textHeight,opacity,shelf.daylight);
+            SatelliteLook.PaintTitle(g,bounds,message,titleFont,textHeight,opacity,shelf.daylight);
+            if(SatelliteLook.TextWidth(bounds.Width)<=8) return;
+            var point=SatelliteLook.StatusPosition(bounds,textHeight);
+            float t=recalling?1:TaskEase;
+            float incoming=1;
+            if(previousStatus!=null && t<1) {
+                float outgoing=Fraction(t/.58f);
+                SatelliteLook.PaintStatus(g,new PointF(point.X,point.Y-3*outgoing),previousStatus,Tone,
+                    opacity*(1-outgoing),shelf.daylight);
+                incoming=Fraction((t-.35f)/.65f);
+                point.Y+=3*(1-incoming);
+            }
+            SatelliteLook.PaintStatus(g,point,status,Tone,opacity*incoming,shelf.daylight);
+        }
+        public void RefreshAppearance() {
+            if(scheduleEditor!=null && scheduleEditor.Visible) scheduleEditor.ApplyTheme();
+            RefreshSurface();
         }
         public void RefreshSurface() {
             if(!Visible || IsDisposed || recalling || landing) return;
@@ -403,6 +525,8 @@ sealed partial class Shelf
         void PaintReminderContents(Graphics g,float orbitOpen=1) {
             var motion=Motion;
             SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
+            float reveal=Mix(rimFrom,rimTo,TaskEase);
+            deadlineRim.Paint(g,Tone,shelf.daylight,rimAmount*reveal,reveal);
             SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.daylight,orbitOpen);
             PaintContents(g,face,1);
         }
@@ -414,6 +538,9 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             if(disposing) {
                 frames.Dispose(); anchorHelp.Dispose();
+                if(scheduleEditor!=null) scheduleEditor.Dispose();
+                if(starCursor!=null) { Cursor=Cursors.Default; starCursor.Dispose(); }
+                if(deadlineRim!=null) deadlineRim.Dispose();
                 if(layer!=null) layer.Dispose();
                 if(backdrop!=null) backdrop.Dispose();
                 if(titleFont!=null) titleFont.Dispose();

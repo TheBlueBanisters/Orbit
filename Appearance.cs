@@ -47,6 +47,7 @@ sealed partial class Shelf
             float progress=Math.Min(1,themeElapsed.ElapsedMilliseconds/220f);
             daylight=themeStart+((IsDay?1:0)-themeStart)*progress*progress*(3-2*progress);
             if(progress>=1) { themeMotion.Stop(); RefreshSatellites(); }
+            if(notebookOpen) SyncNotebookEditor();
             Invalidate();
         };
         menu.ShowImageMargin=true;
@@ -172,6 +173,7 @@ sealed partial class Shelf
         bool unchanged=maskVisible==visible && maskSize==ClientSize;
         maskVisible=visible; maskSize=ClientSize;
         UpdateSatelliteButtonTimer();
+        SyncNotebookEditor();
         if(unchanged) return;
         if(!visible) Region=new Region(Rectangle.Empty);
         else if(composition) Region=null;
@@ -185,6 +187,7 @@ sealed partial class Shelf
     protected override void OnVisibleChanged(EventArgs e) {
         base.OnVisibleChanged(e);
         UpdateSatelliteButtonTimer();
+        SyncNotebookEditor();
     }
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
@@ -197,7 +200,7 @@ sealed partial class Shelf
             if(recycleEscapeRegistered && held!=null) CancelRecyclePress();
             return;
         }
-        // The shelf shows its own menu on mouse-up. DefWindowProc would relay this to Explorer.
+        // Handle right clicks on mouse-up and keep the Explorer context menu out of the shelf.
         if(m.Msg==0x007b) { m.Result=IntPtr.Zero; return; }
         if(ready && composition && m.Msg==0x000f) {
             ValidateRect(Handle,IntPtr.Zero); QueueFrame(true); return;
@@ -247,8 +250,8 @@ sealed partial class Shelf
         }
 
         UpdateRecyclerFrame();
-        var glyph=SatelliteGlyphBounds();
-        var drag=MovingItemPixels();
+        var glyph=NotebookActive?Rectangle.Empty:SatelliteGlyphBounds();
+        var drag=NotebookActive?Rectangle.Empty:MovingItemPixels();
         var g=panelLayer.Graphics;
         g.ResetTransform();
         g.ResetClip();
@@ -281,7 +284,7 @@ sealed partial class Shelf
             DrawMovingItem(g);
             g.Restore(clip);
         }
-        DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
+        if(!glyph.IsEmpty) DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
         if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
     }
     protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false); }
@@ -297,7 +300,7 @@ sealed partial class Shelf
         if(composed) face.Inflate(-ShadowInset,-ShadowInset);
         return face;
     }
-    void DrawPanelShadow(Graphics g) {
+    void DrawPanelShadow(Graphics g,bool flipping) {
         if(panelShadow==null || panelShadow.Size!=ClientSize) {
             if(panelShadow!=null) panelShadow.Dispose();
             panelShadow=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
@@ -308,6 +311,7 @@ sealed partial class Shelf
                 shadow.DrawImage(falloff,ClientRectangle);
             }
         }
+        if(flipping) { g.DrawImage(panelShadow,new RectangleF(0,0,Width/scale,Height/scale)); return; }
         var pixels=g.Save();
         g.ResetTransform();
         g.DrawImageUnscaled(panelShadow,Point.Empty);
@@ -318,7 +322,13 @@ sealed partial class Shelf
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
         var face=PanelFace(composed);
-        if(composed) DrawPanelShadow(g);
+        bool flipping=notebookMotion.Enabled;
+        if(flipping) {
+            float center=Center(face).X;
+            float width=Math.Max(.015f,(float)Math.Abs(Math.Cos(notebookFace*Math.PI)));
+            g.TranslateTransform(center,0); g.ScaleTransform(width,1); g.TranslateTransform(-center,0);
+        }
+        if(composed) DrawPanelShadow(g,flipping);
         using(var outline=Rounded(face,8))
         using(var fill=new LinearGradientBrush(face,
             Color.FromArgb(composed?Blend(224,230):255,ThemeColor(0x282c32,0xf9fbfc)),
@@ -326,7 +336,8 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            DrawContents(g,HeaderCenter(face.Top),drawEffects);
+            if(notebookFace>=.5f) DrawNotebook(g,face,composed);
+            else DrawContents(g,HeaderCenter(face.Top),drawEffects || flipping);
             DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);

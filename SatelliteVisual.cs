@@ -11,7 +11,7 @@ sealed partial class Shelf
         public const float Width=310, Height=76, Radius=24, ShadowPad=7;
         public const float Padding=10, CoreRadius=31, TargetRadius=26, TextStart=89, ConfirmWidth=36, ConfirmInset=7;
         public const float TitleLineHeight=23, StatusLineHeight=18, LineGap=-2;
-        public const string StatusText="任务进行中";
+        public const string StatusText="任务进行中", DraftStatusText="任务创建中";
         public const int RingLayers=2;
         public const float GapRatio=.22f, RotationSpeed=16, LayerSpeedDelta=.18f;
         public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=3.55f;
@@ -365,19 +365,22 @@ sealed partial class Shelf
             double fraction=(distance-OrbitDistances[previous])/(OrbitDistances[next]-OrbitDistances[previous]);
             return (previous+fraction)*2*Math.PI/OrbitDistanceSamples;
         }
-        public static void PaintInfo(Graphics g,RectangleF face,string title,Font titleFont,
-            Color tone,float textHeight,float opacity,float daylight) {
+        public static void PaintTitle(Graphics g,RectangleF face,string title,Font titleFont,
+            float textHeight,float opacity,float daylight) {
             if(opacity<=0 || TextWidth(face.Width)<=8) return;
             float top=TopOfText(face,textHeight);
             float x=face.Left+TextStart;
             using(var brush=new SolidBrush(Alpha(TitleInk(daylight),opacity)))
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
                 g.DrawString(title,titleFont,brush,new RectangleF(x,top,TextWidth(face.Width),textHeight+1),format);
-            PaintStatus(g,new PointF(x+1,top+textHeight+LineGap),tone,opacity,daylight);
         }
-        public static void PaintStatus(Graphics g,PointF position,Color tone,float opacity,float daylight) {
+        public static PointF StatusPosition(RectangleF face,float textHeight) {
+            return new PointF(face.Left+TextStart+1,TopOfText(face,textHeight)+textHeight+LineGap);
+        }
+        public static void PaintStatus(Graphics g,PointF position,string status,Color tone,float opacity,float daylight) {
+            if(opacity<=0 || string.IsNullOrEmpty(status)) return;
             using(var brush=new SolidBrush(Alpha(StatusInk(tone,daylight),opacity)))
-                g.DrawString(StatusText,StatusFont,brush,position);
+                g.DrawString(status,StatusFont,brush,position);
         }
     }
 

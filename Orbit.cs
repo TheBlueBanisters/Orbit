@@ -26,13 +26,12 @@ sealed partial class Shelf : Form
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolTip tip=new ToolTip();
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=2000 };
-    readonly ToolStripMenuItem remove=new ToolStripMenuItem("移出暂存区");
 
     readonly EventWaitHandle reveal, organize;
     RegisteredWaitHandle organizeWait;
     float scale=1;
     int scroll;
-    Entry selected,hover,held,exporting;
+    Entry hover,held,exporting;
     bool returned,toolbarPressed;
     Point grab,down,original;
     bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown,organizeHover;
@@ -95,15 +94,13 @@ sealed partial class Shelf : Form
         tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit 桌面暂存区"; tray.Visible=true;
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
         menu.Items.Add("整理桌面图标",null,delegate { OrganizeIcons(); });
-        menu.Items.Add(remove);
         var manual=menu.Items.Add("暂停桌面自动排列",null,delegate { CheckLayout(2); });
-        remove.Click+=delegate { RemoveEntry(selected); };
         menu.Items.Add(themeMenu);
         menu.Items.Add("隐藏到托盘",null,delegate { Hide(); });
         menu.Items.Add("退出 Orbit",null,delegate { Close(); });
-        menu.Opening+=delegate { remove.Visible=selected!=null; manual.Visible=autoArrangeConflict; };
+        menu.Opening+=delegate { manual.Visible=autoArrangeConflict; };
         tray.ContextMenuStrip=menu;
-        tray.MouseDown+=delegate { selected=null; };
+        InitializeNotebook();
         tray.MouseClick+=delegate(object s,MouseEventArgs e){ if(e.Button==MouseButtons.Left) Reveal(); };
         Shown+=delegate {
             CheckLayout(); if(loadError!=null) Notify(loadError); timer.Start();
@@ -189,7 +186,7 @@ sealed partial class Shelf : Form
         bool saved=Save();
         if(!saved) items.Insert(index,entry);
         else if(icons.ContainsKey(entry.Path)) { icons[entry.Path].Dispose(); icons.Remove(entry.Path); }
-        selected=hover=null; SetScroll(scroll);
+        hover=null; SetScroll(scroll);
         return saved;
     }
     void StopDesktopLayout() {
@@ -201,6 +198,7 @@ sealed partial class Shelf : Form
     protected override void OnFormClosing(FormClosingEventArgs e) {
         base.OnFormClosing(e);
         if(e.Cancel) return;
+        if(!FlushNotebook() && e.CloseReason==CloseReason.UserClosing) { e.Cancel=true; return; }
         StopDesktopLayout();
         FinishResize(false);
         UpdateMask(false);
@@ -211,7 +209,7 @@ sealed partial class Shelf : Form
             StopDesktopLayout();
             int result=RestoreDesktopSorting();
             if(result<0) Debug.WriteLine("Unable to restore Explorer auto-arrange: "+result.ToString("X8"));
-            timer.Dispose(); DisposeAppearance(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose();
+            timer.Dispose(); DisposeNotebook(); DisposeAppearance(); tray.Dispose(); menu.Dispose(); tip.Dispose(); foreach(var i in icons.Values) i.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -233,7 +231,9 @@ sealed partial class Shelf : Form
             for(int x=6;x<=PanelWidth-TileW-3;x+=TileW+6) if(free(new Point(x,y))) return new Point(x,y);
     }
     protected override void OnDragEnter(DragEventArgs e) {
-        base.OnDragEnter(e); SetDrawer(false);
+        base.OnDragEnter(e);
+        if(NotebookActive) { e.Effect=DragDropEffects.None; return; }
+        SetDrawer(false);
         if(e.Data.GetDataPresent(DataFormats.FileDrop)) {
             e.Effect=(e.AllowedEffect&DragDropEffects.Link)!=0?DragDropEffects.Link:e.AllowedEffect&DragDropEffects.Copy;
             dragging=e.Effect!=DragDropEffects.None;
@@ -246,6 +246,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnDragOver(DragEventArgs e) {
         base.OnDragOver(e);
+        if(NotebookActive) { e.Effect=DragDropEffects.None; return; }
         if(exporting==null) return;
         var client=PointToClient(new Point(e.X,e.Y));
         if(!TrackRecyclerTarget(client)) exporting.Position=DragPosition(client);
@@ -255,6 +256,7 @@ sealed partial class Shelf : Form
     protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); dragging=recycleHot=false; Invalidate(); }
     protected override void OnDragDrop(DragEventArgs e) {
         base.OnDragDrop(e); dragging=false; Invalidate();
+        if(NotebookActive) { e.Effect=DragDropEffects.None; return; }
         var client=PointToClient(new Point(e.X,e.Y));
         if(exporting!=null) {
             returned=true;
@@ -273,18 +275,21 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
-        if(e.Button==MouseButtons.Left && BeginResize(e.Location)) return;
+        if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
+        if(NotebookActive) return;
         if(e.Button==MouseButtons.Left) toolbarPressed=Logical(e.Location).Y<Header;
         if(drawerOpen) return;
-        selected=Hit(e.Location);
-        if(e.Button!=MouseButtons.Left || selected==null || e.Clicks>1) return;
-        held=selected; down=e.Location; original=held.Position; var p=Canvas(e.Location);
+        if(e.Button!=MouseButtons.Left || e.Clicks>1) return;
+        var hit=Hit(e.Location);
+        if(hit==null) return;
+        held=hit; down=e.Location; original=held.Position; var p=Canvas(e.Location);
         grab=new Point(p.X-original.X,p.Y-original.Y); Capture=true;
         StartRecycleHold();
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         if(resizing!=ResizeEdge.None) { TrackResize(PointToScreen(e.Location)); return; }
+        if(NotebookActive) { NotebookHover(e.Location); return; }
         if(drawerOpen) { UpdateDrawerHover(Logical(e.Location)); return; }
         if(held!=null) {
             if(!shelfDragging && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
@@ -349,6 +354,12 @@ sealed partial class Shelf : Form
             FinishResize(!RecycleEscapeDown());
             return;
         }
+        if(e.Button==MouseButtons.Right) { FlipNotebook(); return; }
+        if(NotebookActive) {
+            if(e.Button==MouseButtons.Left && notebookOpen && !notebookMotion.Enabled &&
+                NotebookReturnBox(PanelFace(composition)).Contains(Logical(e.Location))) FlipNotebook();
+            return;
+        }
         bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
         if(e.Button==MouseButtons.Left) toolbarPressed=false;
         if(e.Button==MouseButtons.Left && held!=null) {
@@ -363,23 +374,28 @@ sealed partial class Shelf : Form
             held=null; Capture=false; EndRecycleGesture(); Invalidate();
             return;
         }
-        held=null; Capture=false; selected=Hit(e.Location);
+        held=null; Capture=false;
         var p=Logical(e.Location);
         if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
         if(toolbarClick && OrganizeHit(p)) { tip.Hide(this); OrganizeIcons(); }
         else if(toolbarClick && SatelliteHit(p)) CreateSatellite();
         else if(toolbarClick && p.Y<Header && p.X>PanelWidth-45) SetDrawer(true);
-        else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen || resizing!=ResizeEdge.None) return; SetScroll(scroll-e.Delta/3); }
+    protected override void OnMouseWheel(MouseEventArgs e) {
+        base.OnMouseWheel(e);
+        if(NotebookActive) { if(notebook.Visible) notebook.ScrollWheel(e.Delta); return; }
+        if(drawerOpen || resizing!=ResizeEdge.None) return;
+        SetScroll(scroll-e.Delta/3);
+    }
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
         if(resizing==ResizeEdge.None) SetResizeHover(ResizeEdge.None);
+        if(NotebookActive) { Cursor=Cursors.Default; Invalidate(); return; }
         satelliteHover=menuHover=organizeHover=false;
         StartTransition(); hover=null; tip.SetToolTip(this,null); Invalidate();
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-        base.OnMouseDoubleClick(e); if(drawerOpen || resizing!=ResizeEdge.None) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
+        base.OnMouseDoubleClick(e); if(NotebookActive || drawerOpen || resizing!=ResizeEdge.None) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
         try { if(!Directory.Exists(i.Path) && !File.Exists(i.Path)) { Notify("找不到原位置："+i.Path); return; }
             Process.Start(new ProcessStartInfo(i.Path){UseShellExecute=true});
         } catch(Exception ex) { Notify(ex.Message); }
