@@ -218,7 +218,7 @@ sealed partial class Shelf
             else if(daylight>0) PaintRecyclerImage(g,CoreBed(tone,true),box,daylight);
             float gap=360*GapRatio;
             for(int i=0;i<RingLayers;i++) {
-                float r=Mix(15.6f,24f,i/(RingLayers-1f));
+                float r=Mix(14.1f,22.5f,i/(RingLayers-1f));
                 float initial=33+i*118;
                 float drift=(float)(motion.CoreAngle*(1+i*LayerSpeedDelta)%360)*(i%2==0?1:-1);
                 float thickness=(i==0?3.1f:2.7f)+.45f*daylight;
