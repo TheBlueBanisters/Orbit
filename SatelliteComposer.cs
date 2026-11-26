@@ -280,6 +280,7 @@ sealed partial class Shelf
             else if(OverFace(bounds,location)) ToggleOutcome();
         }
         void OpenScheduleEditor() {
+            if(submitting) return;
             if(scheduleEditor==null)
                 scheduleEditor=new SatelliteScheduleEditor(shelf,Zoom,SelectTimer,SelectDeadline,
                     delegate { DismissScheduleEditor(true); },ToggleOutcome);
@@ -338,7 +339,13 @@ sealed partial class Shelf
             bool recall=click && targetPressed && onTarget && taps.Register();
             if(!click || !targetPressed || !onTarget) taps.Clear();
             StopDrag();
-            if(recall) { submitting=true; DismissScheduleEditor(false); shelf.RecallComposer(this); }
+            if(recall) {
+                submitting=true;
+                frames.Stop();
+                if(scheduleEditor!=null)
+                    scheduleEditor.RetractForRecall(FaceOnScreen,delegate { shelf.RecallComposer(this); });
+                else shelf.RecallComposer(this);
+            }
         }
         void StopDrag() {
             if(!dragging) return;
@@ -366,7 +373,7 @@ sealed partial class Shelf
         }
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if(underlay==null && e.Button==MouseButtons.Left && IsDragPoint(face,e.Location)) {
+            if(!submitting && underlay==null && e.Button==MouseButtons.Left && IsDragPoint(face,e.Location)) {
                 StartDrag(IsTarget(face,e.Location)); Capture=true;
             } else if(e.Button==MouseButtons.Left) {
                 taps.Clear();
@@ -602,7 +609,7 @@ sealed partial class Shelf
             }
             protected override void OnMouseDown(MouseEventArgs e) {
                 base.OnMouseDown(e);
-                if(e.Button==MouseButtons.Left && owner.IsDragPoint(face,e.Location)) {
+                if(!owner.submitting && e.Button==MouseButtons.Left && owner.IsDragPoint(face,e.Location)) {
                     owner.StartDrag(owner.IsTarget(face,e.Location)); Capture=true;
                 }
             }

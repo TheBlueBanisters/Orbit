@@ -134,7 +134,7 @@ sealed partial class Shelf
         Invalidate();
     }
     void RecallComposer(SatelliteComposer draft) {
-        if(!drafts.Contains(draft)) return;
+        if(shuttingDown || draft.IsDisposed || draft.Disposing || !drafts.Contains(draft)) return;
         var from=draft.FaceOnScreen;
         FlySatellite(SatelliteMotion.Recall,draft.Zoom,from,from,SatelliteOrigin(),draft.Tone,null,
             delegate {},null,draft);
@@ -430,7 +430,7 @@ sealed partial class Shelf
             SetHover(OverAnchor(e.Location),OverStatus(e.Location));
         }
         void SetHover(bool anchor,bool task) {
-            if(anchor==anchorHover && task==statusHover) return;
+            if(recalling || landing || (anchor==anchorHover && task==statusHover)) return;
             anchorHover=anchor; statusHover=task;
             Cursor=anchor?AnchorCursor():task?Cursors.Hand:Cursors.Default;
             anchorHelp.SetToolTip(this,anchor?"拖动 · 三连击回收":task?"点击调整时间":null);
@@ -582,9 +582,13 @@ sealed partial class Shelf
             var from=DisplayedFace;
             recalling=true;
             StopResultMotion();
-            DismissScheduleEditor(false);
             shelf.UpdateSatelliteScheduleTimer();
             frames.Stop(); anchorHelp.Hide(this);
+            if(scheduleEditor!=null) scheduleEditor.RetractForRecall(from,delegate { BeginRecallFlight(from); });
+            else BeginRecallFlight(from);
+        }
+        void BeginRecallFlight(RectangleF from) {
+            if(IsDisposed || Disposing || shelf.shuttingDown) return;
             shelf.FlySatellite(SatelliteMotion.Recall,zoom,from,from,shelf.SatelliteOrigin(),Tone,this,
                 delegate { if(!IsDisposed && !Disposing) Close(); });
             if(!IsDisposed) Hide();

@@ -235,7 +235,7 @@ sealed partial class Shelf
                     SurroundColors=new[]{Alpha(tint,0)}
                 }) g.FillPath(wash,mist);
             }
-            PaintNucleusParticles(g,tone,daylight,particleSeconds,opacity,13,28);
+            PaintNucleusParticles(g,particleSeconds,opacity,13,28);
             using(var star=new GraphicsPath()) {
                 star.AddBezier(0,-17,2.1f,-6,4.6f,-2.5f,14.5f,0);
                 star.AddBezier(14.5f,0,4.6f,2.5f,2.1f,6,0,17);
@@ -339,17 +339,15 @@ sealed partial class Shelf
                     }) g.FillPath(falloff,path);
                 }
             }
-            PaintNucleusParticles(g,tone,daylight,motion.Seconds,starAmount,7.8f,21);
+            PaintNucleusParticles(g,motion.Seconds,starAmount,7.8f,21);
             PaintNucleus(g,tone,daylight,motion.Nucleus,pulse);
         }
-        static void PaintNucleusParticles(Graphics g,Color tone,float daylight,double seconds,float strength,
-            float startRadius,float endRadius) {
+        static void PaintNucleusParticles(Graphics g,double seconds,float strength,float startRadius,float endRadius) {
             if(strength<.01f || seconds<=0 || !SystemInformation.IsMenuAnimationEnabled) return;
             const double GoldenAngle=2.3999632297;
-            var tint=Tint(Tint(OrbitColor(tone),Color.White,.32f),StatusInk(tone,1),daylight*.83f);
-            using(var spark=new SolidBrush(Color.Transparent))
-            using(var trail=new Pen(Color.Transparent,.65f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-                for(int i=0;i<8;i++) {
+            using(var spark=new SolidBrush(Color.White))
+            using(var trail=new Pen(Color.White,.58f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+                for(int i=0;i<6;i++) {
                     double time=seconds*(.67+.085*(i%5))+.43*i;
                     double lifetime=Math.Floor(time);
                     float t=(float)(time-lifetime);
@@ -359,13 +357,16 @@ sealed partial class Shelf
                     float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
                     float distance=Mix(startRadius,endRadius,t*(1.35f-.35f*t))-(i%3)*1.35f*t;
                     float x=dx*distance,y=dy*distance;
-                    float diameter=Mix(i%3==0?1.9f:1.45f,.85f,t);
-                    float alpha=fade*strength*(i%3==0?.86f:.64f);
-                    float length=(i%3==0?3.6f:2.1f)*Smooth(Fraction(t/.34f))*(1-.45f*t);
-                    trail.Color=Alpha(tint,.44f*alpha);
+                    float radius=Mix(i%3==0?1.11f:.89f,.47f,t);
+                    float alpha=fade*strength*(i%3==0?1:.88f);
+                    float length=(i%3==0?3.4f:1.95f)*Smooth(Fraction(t/.34f))*(1-.45f*t);
+                    trail.Color=Alpha(Color.White,.42f*alpha);
                     g.DrawLine(trail,x-dx*length,y-dy*length,x,y);
-                    spark.Color=Alpha(tint,alpha);
-                    g.FillEllipse(spark,x-diameter/2,y-diameter/2,diameter,diameter);
+                    float glowRadius=radius+1.1f;
+                    spark.Color=Alpha(Color.White,.24f*alpha);
+                    g.FillEllipse(spark,x-glowRadius,y-glowRadius,2*glowRadius,2*glowRadius);
+                    spark.Color=Alpha(Color.White,alpha);
+                    g.FillEllipse(spark,x-radius,y-radius,2*radius,2*radius);
                 }
             }
         }
