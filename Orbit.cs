@@ -6,9 +6,11 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 using System.Xml.Linq;
+using Microsoft.Win32;
 
 sealed partial class Shelf : Form
 {
@@ -61,6 +63,8 @@ sealed partial class Shelf : Form
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string type,string title);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams {
         get {
@@ -85,6 +89,7 @@ sealed partial class Shelf : Form
             }
             if(organizeDesktop) arrange.Set();
             if(!first) { if(!organizeDesktop) signal.Set(); return 0; }
+            PrepareNotificationIdentity();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using(var shelf=new Shelf(signal,arrange)) Application.Run(shelf);
@@ -143,6 +148,39 @@ sealed partial class Shelf : Form
             if(File.Exists(file)) File.Replace(file+".tmp",file,file+".bak"); else File.Move(file+".tmp",file);
             return true;
         } catch(Exception ex) { Notify("保存失败："+ex.Message); return false; }
+    }
+    static void PrepareNotificationIdentity() {
+        const string appId="Orbit.Desktop";
+        try {
+            byte[] mark;
+            using(var source=typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Mark"))
+            using(var buffer=new MemoryStream()) {
+                source.CopyTo(buffer);
+                mark=buffer.ToArray();
+            }
+            string signature;
+            using(var sha=SHA256.Create())
+                signature=BitConverter.ToString(sha.ComputeHash(mark)).Replace("-","").ToLowerInvariant();
+            string directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Orbit");
+            string icon=Path.Combine(directory,"notification-mark-"+signature+".png");
+            if(!File.Exists(icon)) {
+                Directory.CreateDirectory(directory);
+                string pending=icon+".tmp";
+                File.WriteAllBytes(pending,mark);
+                File.Move(pending,icon);
+            }
+            // Windows resolves the notification sender's name and icon separately from the tray icon.
+            using(var sender=Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\"+appId)) {
+                if(sender==null) return;
+                if((sender.GetValue("DisplayName") as string)!="Orbit")
+                    sender.SetValue("DisplayName","Orbit",RegistryValueKind.ExpandString);
+                if((sender.GetValue("IconUri") as string)!=icon)
+                    sender.SetValue("IconUri",icon,RegistryValueKind.ExpandString);
+            }
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(appId));
+        } catch(Exception ex) {
+            Debug.WriteLine("Unable to register the notification sender: "+ex.Message);
+        }
     }
     void Notify(string msg) { tray.ShowBalloonTip(3500,"Orbit",msg,ToolTipIcon.Info); }
     void DockCorner() {
