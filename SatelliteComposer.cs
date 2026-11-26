@@ -10,6 +10,7 @@ sealed partial class Shelf
 {
     sealed class SatelliteComposer : Form
     {
+        const int FocusedFrameMs=15, IdleFrameMs=33;
         readonly Shelf shelf;
         readonly ReminderInput input;
         readonly ConfirmButton confirm;
@@ -17,12 +18,13 @@ sealed partial class Shelf
         readonly ToolTip hints=new ToolTip();
         readonly Stopwatch orbit=new Stopwatch();
         readonly SatelliteDraftMotion draftMotion=new SatelliteDraftMotion();
-        readonly Timer frames=new Timer { Interval=15 };
+        readonly Timer frames=new Timer { Interval=IdleFrameMs };
+        readonly int shadowPad;
         readonly RectangleF face;
         readonly Rectangle inputMask;
         ComposerUnderlay underlay;
         readonly RecallTaps taps=new RecallTaps();
-        bool submitting;
+        bool submitting,showInactive;
         bool dragging,dragMoved,targetPressed;
         Point dragOrigin,windowOrigin;
         float inputSize=SatelliteLook.TitleSize;
@@ -31,6 +33,9 @@ sealed partial class Shelf
         public Color Tone { get; private set; }
         public string ReminderText { get { return input.Text.Trim(); } }
         public float ReminderSize { get { return inputSize; } }
+        public Rectangle PlacementBounds {
+            get { var bounds=Bounds; bounds.Inflate(shadowPad,shadowPad); return bounds; }
+        }
         public RectangleF FaceOnScreen {
             get { return new RectangleF(Left+face.X*Zoom,Top+face.Y*Zoom,face.Width*Zoom,face.Height*Zoom); }
         }
@@ -38,12 +43,16 @@ sealed partial class Shelf
         public SatelliteComposer(Shelf shelf,Rectangle work,float scale,Color tone) {
             this.shelf=shelf;
             Zoom=SatelliteLook.FitZoom(work,scale);
+            shadowPad=(int)Math.Ceiling(SatelliteLook.ShadowPad*Zoom);
             Tone=tone;
             Text="创建游离卫星"; AccessibleName=Text;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             ClientSize=new Size(Px(SatelliteLook.Width),Px(SatelliteLook.Height));
-            Location=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
+            var size=PlacementBounds.Size;
+            var preferred=new Point(work.Left+(work.Width-size.Width)/2,work.Top+(work.Height-size.Height)/2);
+            var placed=shelf.FindSatelliteAnchor(work,size,preferred,Zoom);
+            Location=new Point(placed.X+shadowPad,placed.Y+shadowPad);
             face=new RectangleF(.5f/Zoom,.5f/Zoom,(Width-1)/Zoom,(Height-1)/Zoom);
             inputFont=SatelliteLook.MakeTitleFont(SatelliteLook.TitleSize*Zoom);
             input=new ReminderInput(shelf) { BorderStyle=BorderStyle.None,MaxLength=60,Font=inputFont,
@@ -53,8 +62,8 @@ sealed partial class Shelf
                 Px(titleTop+SatelliteLook.TitleLineHeight/2)-input.PreferredHeight/2,
                 Px(SatelliteLook.ConfirmBox(face).Left-SatelliteLook.TextStart-9),input.PreferredHeight);
             inputMask=input.Bounds;
-            input.GotFocus+=delegate { RefreshAppearance(); };
-            input.LostFocus+=delegate { RefreshAppearance(); };
+            input.GotFocus+=delegate { frames.Interval=FocusedFrameMs; RefreshAppearance(); };
+            input.LostFocus+=delegate { frames.Interval=IdleFrameMs; RefreshAppearance(); };
             confirm=new ConfirmButton(this) { Text="确认",AccessibleName="确认提醒",TabIndex=1,Enabled=false };
             var center=Center(SatelliteLook.ConfirmBox(face));
             confirm.Bounds=new Rectangle(Px(center.X-14),Px(center.Y-14),Px(28),Px(28));
@@ -123,7 +132,8 @@ sealed partial class Shelf
             return underlay.Available?underlay:null;
         }
         public bool PresentArrival(float orbitOpen) { return underlay.Present(orbitOpen); }
-        public void Open() {
+        protected override bool ShowWithoutActivation { get { return showInactive; } }
+        public void Open(bool focus) {
             if(IsDisposed) return;
             UpdateControlColors();
             if(underlay!=null && underlay.Open()) {
@@ -141,7 +151,10 @@ sealed partial class Shelf
             } else UseFallback();
             if(SystemInformation.IsMenuAnimationEnabled) orbit.Start();
             if(underlay!=null || orbit.IsRunning) frames.Start();
-            ActiveControl=input; Show(); Activate(); input.Focus();
+            showInactive=!focus;
+            ActiveControl=input;
+            Show();
+            if(focus) { Activate(); input.Focus(); }
         }
         void UseFallback() {
             if(underlay!=null) { underlay.Dispose(); underlay=null; }
@@ -169,6 +182,7 @@ sealed partial class Shelf
             dragMoved=false; targetPressed=onTarget;
             if(!onTarget) taps.Clear();
             dragging=true; dragOrigin=Cursor.Position; windowOrigin=Location;
+            frames.Interval=FocusedFrameMs;
             frames.Start();
         }
         void EndDrag(bool onTarget) {
@@ -194,8 +208,7 @@ sealed partial class Shelf
             }
             var p=windowOrigin+delta;
             var work=Screen.FromPoint(new Point(p.X+Width/2,p.Y+Height/2)).WorkingArea;
-            var target=new Point(Math.Max(work.Left,Math.Min(work.Right-Width,p.X)),
-                Math.Max(work.Top,Math.Min(work.Bottom-Height,p.Y)));
+            var target=PositionInside(p,work,Size);
             if(target==Location) return;
             Location=target;
             if(underlay!=null) underlay.ShowAt(target);
@@ -403,7 +416,7 @@ sealed partial class Shelf
             public ComposerUnderlay(SatelliteComposer owner,RectangleF face) {
                 this.owner=owner;
                 zoom=owner.Zoom; tone=owner.Tone;
-                pad=(int)Math.Ceiling(SatelliteLook.ShadowPad*zoom);
+                pad=owner.shadowPad;
                 face.Offset(pad/zoom,pad/zoom);
                 this.face=face;
                 Text="Orbit 卫星动效";

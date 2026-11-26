@@ -13,13 +13,14 @@ sealed partial class Shelf
     int SatelliteButtonCenter { get { return PanelWidth-66; } }
     const int NormalSatelliteFrameMs=40;
     readonly List<Satellite> satellites=new List<Satellite>();
+    readonly List<SatelliteComposer> drafts=new List<SatelliteComposer>();
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
     readonly Timer satelliteButtonFrames=new Timer { Interval=NormalSatelliteFrameMs };
     readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
-    SatelliteComposer composer;
     SatelliteReceiver receiver;
     bool satelliteHover;
     int paletteCursor=1;
+    int SatelliteCount { get { return satellites.Count+drafts.Count; } }
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     sealed class RecallTaps
     {
@@ -36,10 +37,10 @@ sealed partial class Shelf
 
     Color NextSatelliteTone() {
         var tones=SatelliteLook.Palette;
-        if(satellites.Count==0) return tones[0];
+        if(SatelliteCount==0) return tones[0];
         for(int i=0;i<tones.Length;i++) {
             var tone=tones[(paletteCursor+i)%tones.Length];
-            if(!satellites.Exists(item=>item.Tone==tone)) return tone;
+            if(!satellites.Exists(item=>item.Tone==tone) && !drafts.Exists(item=>item.Tone==tone)) return tone;
         }
         return tones[0];
     }
@@ -76,7 +77,7 @@ sealed partial class Shelf
         if(RecyclerVisible) { PaintRecycler(g,mid); return; }
         PaintSatelliteGlyph(g,new PointF(SatelliteButtonCenter,mid),
             satelliteButtonFrames.Enabled?satelliteButtonClock.Elapsed.TotalSeconds:0,
-            satellites.Count==SatelliteLimit?Muted:Ice,Ice);
+            SatelliteCount>=SatelliteLimit?Muted:Ice,Ice);
     }
     void DrawSatelliteButton(Graphics g,float mid,bool drawGlyph) {
         var c=new PointF(SatelliteButtonCenter,mid);
@@ -91,25 +92,30 @@ sealed partial class Shelf
             (int)Math.Round(HeaderCenter(composition?ShadowInset:0)*scale)));
     }
     void CreateSatellite() {
-        if(composer!=null) { if(composer.Visible) composer.Activate(); return; }
-        if(satellites.Count>=SatelliteLimit) { Notify("最多同时显示 "+SatelliteLimit+" 个游离卫星。"); return; }
+        if(SatelliteCount>=SatelliteLimit) {
+            Notify("最多同时打开 "+SatelliteLimit+" 条卫星提醒（含待确认）。");
+            return;
+        }
         tip.Hide(this);
         var source=SatelliteOrigin();
         var work=Screen.FromPoint(source).WorkingArea;
         var draft=new SatelliteComposer(this,work,scale,NextSatelliteTone());
-        composer=draft;
-        draft.FormClosed+=delegate { if(composer==draft) composer=null; };
+        if(SatelliteCount>0)
+            paletteCursor=(Array.IndexOf(SatelliteLook.Palette,draft.Tone)+1)%SatelliteLook.Palette.Length;
+        drafts.Add(draft);
+        draft.FormClosed+=delegate { if(drafts.Remove(draft)) Invalidate(); };
         var face=draft.FaceOnScreen;
-        FlySatellite(SatelliteMotion.Launch,draft.Zoom,face,face,source,draft.Tone,null,draft.Open,
-            draft.PrepareLaunch(),draft);
+        FlySatellite(SatelliteMotion.Launch,draft.Zoom,face,face,source,draft.Tone,null,
+            delegate { draft.Open(drafts.Count>0 && drafts[drafts.Count-1]==draft); },draft.PrepareLaunch(),draft);
+        Invalidate();
     }
     void PublishSatellite(SatelliteComposer draft,string message) {
+        if(!drafts.Contains(draft)) return;
         var from=draft.FaceOnScreen;
         var work=Screen.FromRectangle(Rectangle.Round(from)).WorkingArea;
         var satellite=new Satellite(this,message,draft.Motion,draft.Tone);
-        satellite.Place(work,draft.Zoom,Point.Round(Center(from)));
-        if(satellites.Count>0)
-            paletteCursor=(Array.IndexOf(SatelliteLook.Palette,draft.Tone)+1)%SatelliteLook.Palette.Length;
+        satellite.Place(work,draft.Zoom,Point.Round(Center(from)),draft);
+        drafts.Remove(draft);
         satellites.Add(satellite);
         satellite.FormClosed+=delegate { satellites.Remove(satellite); Invalidate(); };
         FlySatellite(SatelliteMotion.Deploy,draft.Zoom,from,satellite.FaceOnScreen,Point.Empty,draft.Tone,
@@ -118,8 +124,8 @@ sealed partial class Shelf
         Invalidate();
     }
     void RecallComposer(SatelliteComposer draft) {
+        if(!drafts.Contains(draft)) return;
         var from=draft.FaceOnScreen;
-        if(composer==draft) composer=null;
         FlySatellite(SatelliteMotion.Recall,draft.Zoom,from,from,SatelliteOrigin(),draft.Tone,null,
             delegate {},null,draft);
         draft.Close();
@@ -147,19 +153,58 @@ sealed partial class Shelf
         });
     }
     void RefreshSatellites() {
-        if(composer!=null) composer.RefreshAppearance();
+        foreach(var draft in drafts) draft.RefreshAppearance();
         foreach(var satellite in satellites) satellite.RefreshSurface();
     }
     void CloseSatellites() {
         foreach(var flight in satelliteFlights.ToArray()) flight.Dispose();
         satelliteFlights.Clear();
         if(receiver!=null) { receiver.Dispose(); receiver=null; }
-        if(composer!=null) composer.Dispose();
+        foreach(var draft in drafts.ToArray()) draft.Dispose();
+        drafts.Clear();
         foreach(var satellite in satellites.ToArray()) satellite.Dispose();
         satellites.Clear();
     }
     static RectangleF Centered(SizeF size,PointF center) {
         return new RectangleF(center.X-size.Width/2,center.Y-size.Height/2,size.Width,size.Height);
+    }
+    static Point PositionInside(Point p,Rectangle work,Size size) {
+        return new Point(Math.Max(work.Left,Math.Min(work.Right-size.Width,p.X)),
+            Math.Max(work.Top,Math.Min(work.Bottom-size.Height,p.Y)));
+    }
+    Point FindSatelliteAnchor(Rectangle work,Size size,Point preferred,float zoom,SatelliteComposer source=null) {
+        int gap=(int)Math.Ceiling(6*zoom);
+        var occupied=new List<Rectangle>(SatelliteCount);
+        foreach(var satellite in satellites) occupied.Add(satellite.ParkedBounds);
+        foreach(var draft in drafts)
+            if(draft!=source) occupied.Add(draft.PlacementBounds);
+        var rows=new List<int> { preferred.Y,work.Top,work.Bottom-size.Height };
+        var columns=new List<int> { preferred.X,work.Left,work.Right-size.Width };
+        foreach(var bounds in occupied) {
+            if(!work.IntersectsWith(bounds)) continue;
+            rows.Add(bounds.Top-size.Height-gap);
+            rows.Add(bounds.Bottom+gap);
+            columns.Add(bounds.Left-size.Width-gap);
+            columns.Add(bounds.Right+gap);
+        }
+        rows.Sort((a,b)=>Math.Abs(a-preferred.Y).CompareTo(Math.Abs(b-preferred.Y)));
+        columns.Sort((a,b)=>Math.Abs(a-preferred.X).CompareTo(Math.Abs(b-preferred.X)));
+        var fallback=PositionInside(preferred,work,size);
+        long smallestOverlap=long.MaxValue;
+        foreach(int left in columns) {
+            foreach(int top in rows) {
+                var pick=PositionInside(new Point(left,top),work,size);
+                var area=new Rectangle(pick,size);
+                long overlap=0;
+                foreach(var bounds in occupied) {
+                    var common=Rectangle.Intersect(area,bounds);
+                    overlap+=(long)common.Width*common.Height;
+                }
+                if(overlap==0) return pick;
+                if(overlap<smallestOverlap) { smallestOverlap=overlap; fallback=pick; }
+            }
+        }
+        return fallback;
     }
 
     sealed class Satellite : Form
@@ -181,7 +226,7 @@ sealed partial class Shelf
         Font titleFont;
         readonly SatelliteFrame startingMotion;
         public Color Tone { get; private set; }
-        Rectangle ParkedBounds { get { return parkedBounds; } }
+        public Rectangle ParkedBounds { get { return parkedBounds; } }
 
         public Satellite(Shelf shelf,string message,SatelliteFrame startingMotion,Color tone) {
             this.shelf=shelf; this.message=message; this.startingMotion=startingMotion;
@@ -216,7 +261,7 @@ sealed partial class Shelf
                     startingMotion.Waiting*fade,startingMotion.Heartbeat*fade);
             }
         }
-        public void Place(Rectangle work,float scale,Point center) {
+        public void Place(Rectangle work,float scale,Point center,SatelliteComposer source) {
             zoom=SatelliteLook.FitZoom(work,scale);
             float width;
             using(var measure=Graphics.FromHwnd(IntPtr.Zero))
@@ -232,7 +277,8 @@ sealed partial class Shelf
             float pad=SatelliteLook.ShadowPad;
             face=new RectangleF(pad,pad,width,height);
             ClientSize=new Size((int)Math.Ceiling((width+2*pad)*zoom),(int)Math.Ceiling((height+2*pad)*zoom));
-            Location=FindFreeAnchor(work,center.X-Width/2,center.Y-Height/2-(int)(52*zoom));
+            var preferred=new Point(center.X-Width/2,center.Y-Height/2-(int)(52*zoom));
+            Location=shelf.FindSatelliteAnchor(work,ClientSize,preferred,zoom,source);
             parkedBounds=new Rectangle(Location,ClientSize);
             layer=new CapsuleLayer(ClientSize);
             if(layer.Available) {
@@ -240,35 +286,9 @@ sealed partial class Shelf
                 backdrop=new SatelliteBackdrop(ClientSize,face,zoom,Tone);
             } else UseRegion();
         }
-        Point FindFreeAnchor(Rectangle work,int x,int y) {
-            int gap=(int)Math.Ceiling(6*zoom);
-            var rows=new List<int> { y,work.Top,work.Bottom-Height };
-            var columns=new List<int> { x,work.Left,work.Right-Width };
-            foreach(var other in shelf.satellites) {
-                var bounds=other.ParkedBounds;
-                rows.Add(bounds.Top-Height-gap);
-                rows.Add(bounds.Bottom+gap);
-                columns.Add(bounds.Left-Width-gap);
-                columns.Add(bounds.Right+gap);
-            }
-            rows.Sort((a,b)=>Math.Abs(a-y).CompareTo(Math.Abs(b-y)));
-            columns.Sort((a,b)=>Math.Abs(a-x).CompareTo(Math.Abs(b-x)));
-            foreach(int left in columns) {
-                foreach(int top in rows) {
-                    var pick=PositionInside(new Point(left,top),work,ClientSize);
-                    var bounds=new Rectangle(pick,Size);
-                    if(!shelf.satellites.Exists(other=>other.ParkedBounds.IntersectsWith(bounds))) return pick;
-                }
-            }
-            return PositionInside(new Point(x,y),work,ClientSize);
-        }
         void UseRegion() {
             using(var path=Rounded(new RectangleF(face.X*zoom,face.Y*zoom,face.Width*zoom,face.Height*zoom),
                 SatelliteLook.Corner(face)*zoom)) Region=new Region(path);
-        }
-        static Point PositionInside(Point p,Rectangle work,Size size) {
-            return new Point(Math.Max(work.Left,Math.Min(work.Right-size.Width,p.X)),
-                Math.Max(work.Top,Math.Min(work.Bottom-size.Height,p.Y)));
         }
         void MoveAnchor(Point p) {
             var size=parkedBounds.Size;
