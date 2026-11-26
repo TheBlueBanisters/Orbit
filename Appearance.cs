@@ -31,8 +31,8 @@ sealed partial class Shelf
     bool? maskVisible;
     Size maskSize;
     Entry fading;
-    float itemAlpha,menuAlpha,oldMenuAlpha,brandLift,oldBrandLift;
-    bool brandHover,brandPressed;
+    float itemAlpha,menuAlpha,oldMenuAlpha;
+    bool brandPressed;
     readonly RecallTaps brandTaps=new RecallTaps();
     CapsuleLayer panelLayer;
     Bitmap panelBackdrop;
@@ -70,7 +70,6 @@ sealed partial class Shelf
             float eased=1-(1-t)*(1-t);
             itemAlpha=hover!=null?eased:1-eased;
             menuAlpha=oldMenuAlpha+((menuHover?1:0)-oldMenuAlpha)*eased;
-            brandLift=Mix(oldBrandLift,brandHover?1:0,eased);
             if(t>=1) { motion.Stop(); fading=null; }
             Invalidate();
         };
@@ -126,18 +125,16 @@ sealed partial class Shelf
 
     void StartTransition() {
         if(!ready) return;
-        fading=hover; oldMenuAlpha=menuAlpha; oldBrandLift=brandLift;
+        fading=hover; oldMenuAlpha=menuAlpha;
         if(!SystemInformation.IsMenuAnimationEnabled) {
-            motion.Stop(); itemAlpha=1; menuAlpha=menuHover?1:0; brandLift=brandHover?1:0;
+            motion.Stop(); itemAlpha=1; menuAlpha=menuHover?1:0;
             return;
         }
         elapsed.Restart(); motion.Start();
     }
     void ResetBrandInteraction() {
         brandTaps.Clear();
-        brandHover=brandPressed=false;
-        oldBrandLift=brandLift=0;
-        if(Cursor==Cursors.Hand) Cursor=Cursors.Default;
+        brandPressed=false;
     }
     void DisposeAppearance() {
         ready=false;
@@ -420,32 +417,11 @@ sealed partial class Shelf
         using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale))
             g.DrawLine(separator,21,Header,PanelWidth-19,Header);
     }
-    RectangleF BrandBounds(float mid) {
-        return RectangleF.FromLTRB(HeaderMarkX-7,mid-16,HeaderWordX+WordmarkWidth+7,mid+16);
-    }
     bool BrandHit(Point p) {
-        return BrandBounds(HeaderCenter(composition?ShadowInset:0)).Contains(p);
+        float mid=HeaderCenter(composition?ShadowInset:0);
+        return RectangleF.FromLTRB(HeaderMarkX-7,mid-16,HeaderWordX+WordmarkWidth+7,mid+16).Contains(p);
     }
     void DrawBrand(Graphics g,float mid) {
-        float lift=brandPressed?brandLift*.36f:brandLift;
-        mid-=2*lift;
-        if(brandLift>0) {
-            var plate=BrandBounds(mid);
-            plate.Inflate(0,-2);
-            var shadow=plate; shadow.Inflate(2,2.5f); shadow.Offset(0,2);
-            using(var shape=Rounded(shadow,11))
-            using(var shade=new PathGradientBrush(shape) {
-                CenterColor=Color.FromArgb((int)(Blend(48,27)*lift),0,0,0),
-                SurroundColors=new[]{Color.FromArgb(0,0,0,0)}, FocusScales=new PointF(.8f,.3f)
-            }) g.FillPath(shade,shape);
-            using(var shape=Rounded(plate,9))
-            using(var fill=new LinearGradientBrush(plate,Alpha(LineColor,Mix(.10f,.039f,daylight)*brandLift),
-                Alpha(LineColor,Mix(.045f,.016f,daylight)*brandLift),LinearGradientMode.Vertical))
-            using(var rim=new Pen(Alpha(Ice,Mix(.24f,.14f,daylight)*brandLift),1/scale)) {
-                g.FillPath(fill,shape);
-                g.DrawPath(rim,shape);
-            }
-        }
         g.DrawImage(brandMark,new RectangleF(HeaderMarkX,mid-HeaderMarkSize*brandCenter,HeaderMarkSize,HeaderMarkSize));
         var wordBounds=new RectangleF(HeaderWordX,mid-HeaderWordHeight*wordmarkCenter,WordmarkWidth,HeaderWordHeight);
         using(var tint=new ImageAttributes()) {

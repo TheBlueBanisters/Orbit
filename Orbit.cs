@@ -97,7 +97,7 @@ sealed partial class Shelf : Form
         AllowDrop=true; AutoScaleMode=AutoScaleMode.None; BackColor=Color.FromArgb(19,26,34);
         Region=new Region(Rectangle.Empty);
         LoadItems(); DockCorner(); InitializeAppearance();
-        tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit 桌面暂存区"; tray.Visible=true;
+        tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit"; tray.Visible=true;
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
         menu.Items.Add("整理桌面图标",null,delegate { OrganizeIcons(); });
         var manual=menu.Items.Add("暂停桌面自动排列",null,delegate { CheckLayout(2); });
@@ -339,7 +339,7 @@ sealed partial class Shelf : Form
             var point=Logical(e.Location);
             brandPressed=!drawerOpen && ResizeHit(e.Location)==ResizeEdge.None && BrandHit(point);
             toolbarPressed=!brandPressed && point.Y<Header;
-            if(brandPressed) { tip.Hide(this); Invalidate(); return; }
+            if(brandPressed) { tip.Hide(this); return; }
             brandTaps.Clear();
         }
         if(drawerOpen) return;
@@ -392,26 +392,19 @@ sealed partial class Shelf : Form
             } finally { exporting=null; dragging=false; EndRecycleGesture(); Invalidate(); }
             return;
         }
-        var resize=ResizeHit(e.Location);
-        SetResizeHover(resize);
+        SetResizeHover(ResizeHit(e.Location));
         var point=Logical(e.Location);
+        if(point.Y>=Header || !BrandHit(point)) brandTaps.Clear();
         bool overMenu=point.Y<Header && point.X>PanelWidth-45;
         bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
-        bool overBrand=resize==ResizeEdge.None && BrandHit(point);
         var hit=Hit(e.Location);
-        bool transition=hover!=hit || overMenu!=menuHover || overBrand!=brandHover;
-        if(overBrand!=brandHover) {
-            brandHover=overBrand;
-            if(!overBrand) brandTaps.Clear();
-            if(resize==ResizeEdge.None) Cursor=overBrand?Cursors.Hand:Cursors.Default;
-        }
+        bool transition=hover!=hit || overMenu!=menuHover;
         if(!transition && overSatellite==satelliteHover && overOrganize==organizeHover) return;
         satelliteHover=overSatellite; organizeHover=overOrganize;
         if(transition) {
             menuHover=overMenu; StartTransition(); hover=hit;
         }
-        string help=overBrand?"三连击收回全部卫星":overOrganize?OrganizeHelp:
-            overSatellite?"创建游离卫星":hit==null?null:hit.Path;
+        string help=overOrganize?OrganizeHelp:overSatellite?"创建游离卫星":hit==null?null:hit.Path;
         tip.SetToolTip(this,RecyclerVisible?null:help);
         Invalidate();
     }
@@ -440,7 +433,6 @@ sealed partial class Shelf : Form
             if(!drawerOpen && BrandHit(Logical(e.Location))) {
                 if(brandTaps.Register()) RecallAllSatellites();
             } else brandTaps.Clear();
-            Invalidate();
             return;
         }
         if(e.Button==MouseButtons.Left && held!=null) {
@@ -472,9 +464,7 @@ sealed partial class Shelf : Form
         base.OnMouseLeave(e);
         if(resizing==ResizeEdge.None) SetResizeHover(ResizeEdge.None);
         if(NotebookActive) { Cursor=Cursors.Default; Invalidate(); return; }
-        if(brandHover && resizeHover==ResizeEdge.None) Cursor=Cursors.Default;
-        brandHover=brandPressed=false;
-        brandTaps.Clear();
+        ResetBrandInteraction();
         satelliteHover=menuHover=organizeHover=false;
         StartTransition(); hover=null; tip.SetToolTip(this,null); Invalidate();
     }
