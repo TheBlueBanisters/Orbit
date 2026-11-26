@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -19,6 +20,10 @@ sealed partial class Shelf
         public PointF[] Face;
         public PointF Center;
         public float Twist,Delay;
+    }
+    struct IntakePiece {
+        public Bitmap Image;
+        public RectangleF Bounds;
     }
 
     void PaintNebula(Graphics g,PointF center,float fade,float pull,bool animate) {
@@ -220,33 +225,87 @@ sealed partial class Shelf
         }
     }
     static IntakeFragment[] CreateIntakeMesh() {
-        var rim=new[] {
-            new PointF(-.5f,-.5f),new PointF(-.16f,-.5f),new PointF(.23f,-.5f),new PointF(.5f,-.5f),
-            new PointF(.5f,-.18f),new PointF(.5f,.25f),new PointF(.5f,.5f),new PointF(.15f,.5f),
-            new PointF(-.23f,.5f),new PointF(-.5f,.5f),new PointF(-.5f,.08f),new PointF(-.5f,-.25f)
+        var seeds=new[] {
+            new PointF(-.39f,-.40f),new PointF(-.15f,-.32f),new PointF(.16f,-.41f),new PointF(.38f,-.30f),
+            new PointF(-.40f,-.13f),new PointF(-.18f,-.09f),new PointF(.00f,-.16f),new PointF(.23f,-.12f),
+            new PointF(.44f,-.02f),new PointF(-.06f,-.01f),new PointF(-.43f,.24f),new PointF(-.21f,.14f),
+            new PointF(.15f,.20f),new PointF(.35f,.16f),new PointF(-.28f,.38f),new PointF(-.04f,.37f),
+            new PointF(.24f,.40f),new PointF(.42f,.36f)
         };
         var breakPoint=new PointF(-.064f,-.115f);
-        var facets=new IntakeFragment[rim.Length];
+        var facets=new IntakeFragment[seeds.Length];
         for(int i=0;i<facets.Length;i++) {
-            PointF a=rim[i],b=rim[(i+1)%rim.Length];
+            var face=new List<PointF> {
+                new PointF(-.5f,-.5f),new PointF(.5f,-.5f),new PointF(.5f,.5f),new PointF(-.5f,.5f)
+            };
+            for(int j=0;j<seeds.Length;j++)
+                if(j!=i) face=ClipFragment(face,seeds[i],seeds[j]);
+            float x=0,y=0;
+            foreach(var p in face) { x+=p.X; y+=p.Y; }
+            var center=new PointF(x/face.Count,y/face.Count);
             facets[i]=new IntakeFragment {
-                Face=new[]{a,b,breakPoint},
-                Center=new PointF((a.X+b.X+breakPoint.X)/3,(a.Y+b.Y+breakPoint.Y)/3),
-                Twist=(i%2==0?1:-1)*(65+(i*17)%88),Delay=(i*11)%34
+                Face=face.ToArray(),Center=center,
+                Twist=(i%2==0?1:-1)*(26+(i*17)%46),
+                Delay=RecyclerDistance(center,breakPoint)*54+(i*7)%12
             };
         }
         return facets;
+    }
+    static List<PointF> ClipFragment(List<PointF> face,PointF seed,PointF other) {
+        // Keep the half-plane closer to this seed than to its neighbour.
+        float dx=other.X-seed.X,dy=other.Y-seed.Y;
+        float limit=(other.X*other.X+other.Y*other.Y-seed.X*seed.X-seed.Y*seed.Y)*.5f;
+        var clipped=new List<PointF>(face.Count+1);
+        var previous=face[face.Count-1];
+        float last=previous.X*dx+previous.Y*dy-limit;
+        foreach(var p in face) {
+            float next=p.X*dx+p.Y*dy-limit;
+            if((last<=0)!=(next<=0)) {
+                float u=last/(last-next);
+                clipped.Add(new PointF(Mix(previous.X,p.X,u),Mix(previous.Y,p.Y,u)));
+            }
+            if(next<=0) clipped.Add(p);
+            previous=p; last=next;
+        }
+        return clipped;
+    }
+    static IntakePiece[] PrepareIntakePieces(Bitmap icon) {
+        var pieces=new IntakePiece[intakeMesh.Length];
+        for(int i=0;i<pieces.Length;i++) {
+            var polygon=intakeMesh[i].Face;
+            var coordinates=new PointF[polygon.Length];
+            for(int v=0;v<polygon.Length;v++)
+                coordinates[v]=new PointF((polygon[v].X+.5f)*icon.Width,(polygon[v].Y+.5f)*icon.Height);
+            using(var shape=new GraphicsPath()) {
+                shape.AddPolygon(coordinates);
+                var bounds=shape.GetBounds();
+                int x=(int)Math.Floor(bounds.Left),y=(int)Math.Floor(bounds.Top);
+                int width=(int)Math.Ceiling(bounds.Right)-x,height=(int)Math.Ceiling(bounds.Bottom)-y;
+                var chip=new Bitmap(width,height,PixelFormat.Format32bppPArgb);
+                using(var g=Graphics.FromImage(chip))
+                using(var texture=new TextureBrush(icon,WrapMode.Clamp)) {
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    g.TranslateTransform(-x,-y);
+                    g.FillPath(texture,shape);
+                }
+                pieces[i]=new IntakePiece {
+                    Image=chip,Bounds=new RectangleF(x/(float)icon.Width-.5f,y/(float)icon.Height-.5f,
+                        width/(float)icon.Width,height/(float)icon.Height)
+                };
+            }
+        }
+        return pieces;
     }
     void PaintIntake(Graphics g,PointF center,float milliseconds) {
         var origin=new PointF(intakeOrigin.Left+intakeOrigin.Width/2,intakeOrigin.Top+intakeOrigin.Height/2);
         float distance=RecyclerDistance(origin,center);
         double bearing=Math.Atan2(origin.Y-center.Y,origin.X-center.X);
-        PaintIntakeSurge(g,center,bearing,milliseconds);
+        PaintIntakeSurge(g,center,bearing,milliseconds-15);
 
-        float travel=Fraction(milliseconds/352f);
-        var carrier=VortexPoint(center,distance*(1-travel*(.22f+.78f*travel)),bearing-.94f*travel*travel);
-        float turn=-38*travel;
-        float whole=1-Smooth(Fraction((milliseconds-29)/54));
+        float travel=Fraction(milliseconds/385f);
+        var carrier=VortexPoint(center,distance*(1-travel*(.16f+.84f*travel)),bearing-1.12f*travel*travel);
+        float turn=-36*travel;
+        float whole=1-Smooth(Fraction((milliseconds-44)/58));
         if(whole>.01f) {
             var iconState=g.Save();
             g.TranslateTransform(carrier.X,carrier.Y);
@@ -256,28 +315,26 @@ sealed partial class Shelf
             g.Restore(iconState);
         }
 
-        // Each face carries its own original icon pixels, even for transparent shortcuts.
-        float spread=1+.96f*Smooth(Fraction((milliseconds-37)/85));
-        foreach(var fragment in intakeMesh) {
-            float age=Fraction((milliseconds-32-fragment.Delay)/285);
-            float opacity=Smooth(Fraction(age/.14f))*(1-Smooth(Fraction((age-.51f)/.49f)));
+        if(intakePieces==null) return;
+        float spread=1+.73f*Smooth(Fraction((milliseconds-43)/100));
+        for(int i=0;i<intakeMesh.Length;i++) {
+            var fragment=intakeMesh[i];
+            var piece=intakePieces[i];
+            float age=Fraction((milliseconds-31-fragment.Delay)/307);
+            float opacity=Smooth(Fraction(age/.12f))*(1-Smooth(Fraction((age-.47f)/.53f)));
             if(opacity<.015f) continue;
             float size=intakeOrigin.Width*(1-Smooth(Fraction((age-.055f)/.945f)));
             float sift=intakeOrigin.Width*spread*(1-Smooth(age));
-            double direction=(turn-28*age)*Math.PI/180;
+            double direction=(turn-35*age*age)*Math.PI/180;
             float c=(float)Math.Cos(direction),s=(float)Math.Sin(direction);
             float x=carrier.X+sift*(fragment.Center.X*c-fragment.Center.Y*s);
             float y=carrier.Y+sift*(fragment.Center.X*s+fragment.Center.Y*c);
             var state=g.Save();
             g.TranslateTransform(x,y);
             g.RotateTransform(turn+fragment.Twist*age);
-            g.ScaleTransform(size,size);
-            g.TranslateTransform(-fragment.Center.X,-fragment.Center.Y);
-            using(var face=new GraphicsPath()) {
-                face.AddPolygon(fragment.Face);
-                g.SetClip(face,CombineMode.Intersect);
-                PaintRecyclerImage(g,intakeIcon,new RectangleF(-.5f,-.5f,1,1),opacity);
-            }
+            var b=piece.Bounds;
+            PaintRecyclerImage(g,piece.Image,new RectangleF((b.X-fragment.Center.X)*size,
+                (b.Y-fragment.Center.Y)*size,b.Width*size,b.Height*size),opacity);
             g.Restore(state);
         }
     }

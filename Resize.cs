@@ -1,0 +1,203 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
+using System.Xml.Linq;
+
+sealed partial class Shelf
+{
+    [Flags]
+    enum ResizeEdge { None=0, Left=1, Bottom=2 }
+
+    const int MinimumPanelWidth=280, MinimumPanelHeight=194, ResizeEscapeId=2;
+    const float GripHitWidth=11;
+    Size preferredPanelSize=new Size(DefaultPanelWidth,DefaultPanelHeight);
+    Size panelSize=new Size(DefaultPanelWidth,DefaultPanelHeight);
+    ResizeEdge resizeHover,resizing;
+    ResizeGuide leftGuide,bottomGuide;
+    Point resizeDown;
+    Rectangle resizeStart,resizeWork;
+    Size proposedPanelSize;
+    bool resizeEscapeRegistered;
+
+    int PanelWidth { get { return panelSize.Width; } }
+    int PanelHeight { get { return panelSize.Height; } }
+
+    void LoadPanelSize(XElement root) {
+        int width,height;
+        if(!int.TryParse((string)root.Attribute("panelWidth"),out width)) width=DefaultPanelWidth;
+        if(!int.TryParse((string)root.Attribute("panelHeight"),out height)) height=DefaultPanelHeight;
+        preferredPanelSize=panelSize=new Size(Math.Max(MinimumPanelWidth,width),Math.Max(MinimumPanelHeight,height));
+    }
+    Size FitPanelSize(Size wanted,Rectangle work,int gap) {
+        int limitW=Math.Max(MinimumPanelWidth,(int)Math.Floor((work.Width-2*gap)/scale));
+        int limitH=Math.Max(MinimumPanelHeight,(int)Math.Floor((work.Height-2*gap)/scale));
+        return new Size(Math.Min(limitW,Math.Max(MinimumPanelWidth,wanted.Width)),
+            Math.Min(limitH,Math.Max(MinimumPanelHeight,wanted.Height)));
+    }
+    Rectangle PanelScreenBounds(Size size,int right,int top) {
+        int width=(int)Math.Round(size.Width*scale),height=(int)Math.Round(size.Height*scale);
+        return new Rectangle(right-width,top,width,height);
+    }
+    bool MovePanel(Rectangle bounds,IntPtr host) {
+        var location=bounds.Location;
+        return ScreenToClient(host,ref location) &&
+            SetWindowPos(Handle,IntPtr.Zero,location.X,location.Y,bounds.Width,bounds.Height,0x0014);
+    }
+    void UsePanelSize(Size size) {
+        if(panelSize==size) return;
+        bool narrower=size.Width<PanelWidth;
+        panelSize=size;
+        if(narrower) {
+            foreach(var item in items)
+                if(Box(item).Right>PanelWidth-3) item.Position=FreeSpot(item.Position,item);
+        }
+        SetScroll(scroll);
+    }
+    ResizeEdge ResizeHit(Point client) {
+        if(!ClientRectangle.Contains(client)) return ResizeEdge.None;
+        float x=client.X/scale,y=client.Y/scale;
+        var face=PanelFace(composition);
+        var edge=ResizeEdge.None;
+        if(x<=face.Left+GripHitWidth) edge|=ResizeEdge.Left;
+        if(y>=face.Bottom-GripHitWidth) edge|=ResizeEdge.Bottom;
+        return edge;
+    }
+    void SetResizeHover(ResizeEdge edge) {
+        if(resizeHover==edge) return;
+        resizeHover=edge;
+        if(edge==ResizeEdge.None) Cursor=Cursors.Default;
+        else if(edge==ResizeEdge.Left) Cursor=Cursors.SizeWE;
+        else if(edge==ResizeEdge.Bottom) Cursor=Cursors.SizeNS;
+        else Cursor=Cursors.SizeNESW;
+        Invalidate();
+    }
+    bool BeginResize(Point client) {
+        var edge=ResizeHit(client);
+        if(edge==ResizeEdge.None || shuttingDown || organizing || obstructed || exporting!=null || held!=null)
+            return false;
+        SetDrawer(false);
+        resizing=edge;
+        resizeDown=PointToScreen(client);
+        resizeStart=RectangleToScreen(ClientRectangle);
+        resizeWork=Screen.PrimaryScreen.WorkingArea;
+        proposedPanelSize=panelSize;
+        toolbarPressed=false;
+        tip.Hide(this);
+        tip.SetToolTip(this,null);
+        SetResizeHover(edge);
+        Capture=true;
+        resizeEscapeRegistered=RegisterHotKey(Handle,ResizeEscapeId,HotKeyNoRepeat,(uint)Keys.Escape);
+        return true;
+    }
+    void TrackResize(Point pointer) {
+        if(RecycleEscapeDown()) { FinishResize(false); return; }
+        var next=panelSize;
+        if((resizing&ResizeEdge.Left)!=0) next.Width-=(int)Math.Round((pointer.X-resizeDown.X)/scale);
+        if((resizing&ResizeEdge.Bottom)!=0) next.Height+=(int)Math.Round((pointer.Y-resizeDown.Y)/scale);
+        next=FitPanelSize(next,resizeWork,resizeWork.Right-resizeStart.Right);
+        if(next==proposedPanelSize) return;
+        proposedPanelSize=next;
+        var host=GetParent(Handle);
+        if(host==IntPtr.Zero) { FinishResize(false); return; }
+        var face=PanelScreenBounds(next,resizeStart.Right,resizeStart.Top);
+        int inset=composition?(int)Math.Round(ShadowInset*scale):0;
+        face.Inflate(-inset,-inset);
+        int line=Math.Max(2,(int)Math.Round(scale));
+        if((resizing&ResizeEdge.Left)!=0) {
+            if(leftGuide==null) leftGuide=new ResizeGuide(host,Ice);
+            leftGuide.Place(new Rectangle(face.Left,face.Top,line,face.Height));
+        }
+        if((resizing&ResizeEdge.Bottom)!=0) {
+            if(bottomGuide==null) bottomGuide=new ResizeGuide(host,Ice);
+            bottomGuide.Place(new Rectangle(face.Left,face.Bottom-line,face.Width,line));
+        }
+    }
+    void FinishResize(bool apply) {
+        if(resizing==ResizeEdge.None) return;
+        resizing=ResizeEdge.None;
+        if(resizeEscapeRegistered && IsHandleCreated) UnregisterHotKey(Handle,ResizeEscapeId);
+        resizeEscapeRegistered=false;
+        if(leftGuide!=null) { leftGuide.Dispose(); leftGuide=null; }
+        if(bottomGuide!=null) { bottomGuide.Dispose(); bottomGuide=null; }
+        Capture=false;
+        if(apply && panelSize!=proposedPanelSize) CommitPanelResize();
+        SetResizeHover(ResizeHit(PointToClient(System.Windows.Forms.Cursor.Position)));
+    }
+    void CommitPanelResize() {
+        var host=DesktopHost();
+        if(host==IntPtr.Zero || GetParent(Handle)!=host || Screen.PrimaryScreen.WorkingArea!=resizeWork) return;
+        var target=PanelScreenBounds(proposedPanelSize,resizeStart.Right,resizeStart.Top);
+        int blocked;
+        int result=CheckCorner(new Edges(target),new Edges(resizeWork),1,out blocked);
+        if(result<0 || blocked>0) {
+            Notify(result==1?"扩展区域有自动排列的桌面图标，尺寸已保留。":"扩展区域暂时无法腾空，尺寸已保留。");
+            return;
+        }
+        var oldPreferred=preferredPanelSize;
+        var oldSize=panelSize;
+        int oldScroll=scroll;
+        var oldPositions=items.Select(i=>i.Position).ToArray();
+        if(!MovePanel(target,host)) { Notify("暂时无法调整 Orbit 尺寸。"); return; }
+        preferredPanelSize=proposedPanelSize;
+        UsePanelSize(preferredPanelSize);
+        if(!Save()) {
+            preferredPanelSize=oldPreferred;
+            panelSize=oldSize;
+            for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
+            MovePanel(resizeStart,host);
+            SetScroll(oldScroll);
+        }
+        UpdateMask(true);
+    }
+    void DrawResizeGrips(Graphics g,RectangleF face) {
+        float x=face.Left+3.5f,y=(Header+face.Bottom)*.5f;
+        using(var grip=new Pen(Alpha(Muted,(resizeHover&ResizeEdge.Left)!=0?.8f:.32f),1) {
+            StartCap=LineCap.Round,EndCap=LineCap.Round
+        }) {
+            for(int i=-1;i<=1;i++) g.DrawLine(grip,x,y+i*4-1,x,y+i*4+1);
+            grip.Color=Alpha(Muted,(resizeHover&ResizeEdge.Bottom)!=0?.8f:.32f);
+            x=(face.Left+face.Right)*.5f; y=face.Bottom-3.5f;
+            for(int i=-1;i<=1;i++) g.DrawLine(grip,x+i*4-1,y,x+i*4+1,y);
+        }
+    }
+
+    sealed class ResizeGuide : NativeWindow,IDisposable
+    {
+        readonly IntPtr desktop;
+        readonly Color stroke;
+        CapsuleLayer layer;
+        Size pixels;
+        public ResizeGuide(IntPtr desktop,Color stroke) {
+            this.desktop=desktop; this.stroke=stroke;
+            CreateHandle(new CreateParams {
+                Parent=desktop,Caption="Orbit 尺寸预览",
+                Style=0x48000000,ExStyle=Layered|0x08000020
+            });
+        }
+        public void Place(Rectangle bounds) {
+            var location=bounds.Location;
+            if(!ScreenToClient(desktop,ref location)) return;
+            if(layer==null || pixels!=bounds.Size) {
+                if(layer!=null) layer.Dispose();
+                pixels=bounds.Size;
+                layer=new CapsuleLayer(pixels);
+                if(!layer.Available) return;
+                layer.Graphics.Clear(Alpha(stroke,.92f));
+            }
+            if(!layer.Available) return;
+            SetWindowPos(Handle,IntPtr.Zero,location.X,location.Y,bounds.Width,bounds.Height,0x0050);
+            layer.Present(Handle,new Rectangle(Point.Empty,pixels));
+        }
+        protected override void WndProc(ref Message m) {
+            if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }
+            if(m.Msg==0x0084) { m.Result=new IntPtr(-1); return; }
+            base.WndProc(ref m);
+        }
+        public void Dispose() {
+            DestroyHandle();
+            if(layer!=null) { layer.Dispose(); layer=null; }
+        }
+    }
+}

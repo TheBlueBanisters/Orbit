@@ -189,6 +189,10 @@ sealed partial class Shelf
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
         if(m.Msg==0x8029) { SetDrawer(false); return; }
+        if(m.Msg==HotKeyMessage && m.WParam.ToInt32()==ResizeEscapeId) {
+            if(resizeEscapeRegistered) FinishResize(false);
+            return;
+        }
         if(m.Msg==HotKeyMessage && m.WParam.ToInt32()==RecyclerEscapeId) {
             if(recycleEscapeRegistered && held!=null) CancelRecyclePress();
             return;
@@ -297,7 +301,8 @@ sealed partial class Shelf
         if(panelShadow==null || panelShadow.Size!=ClientSize) {
             if(panelShadow!=null) panelShadow.Dispose();
             panelShadow=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-            using(var falloff=SoftShadow(W,H,new RectangleF(6,6,W-12,H-12),8,1,5,42))
+            using(var falloff=SoftShadow(PanelWidth,PanelHeight,
+                new RectangleF(6,6,PanelWidth-12,PanelHeight-12),8,1,5,42))
             using(var shadow=Graphics.FromImage(panelShadow)) {
                 shadow.InterpolationMode=InterpolationMode.HighQualityBicubic;
                 shadow.DrawImage(falloff,ClientRectangle);
@@ -322,6 +327,7 @@ sealed partial class Shelf
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
             DrawContents(g,HeaderCenter(face.Top),drawEffects);
+            DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
         }
@@ -371,31 +377,36 @@ sealed partial class Shelf
         }
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawEffects);
-        if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(W-46,mid-15,31,30),9))
+        if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
-        using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,W-37+i*5,mid-1,2,2);
-        using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale)) g.DrawLine(separator,21,Header,W-19,Header);
+        using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,PanelWidth-37+i*5,mid-1,2,2);
+        using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale)) g.DrawLine(separator,21,Header,PanelWidth-19,Header);
         if(items.Count==0 && !drawerOpen) {
+            var placeholder=g.Save();
+            g.TranslateTransform((PanelWidth-DefaultPanelWidth)*.5f,(PanelHeight-DefaultPanelHeight)*.5f);
             using(var pen=new Pen(dragging?Ice:Muted,1.4f)) {
                 pen.LineJoin=LineJoin.Round; pen.StartCap=pen.EndCap=LineCap.Round;
                 g.DrawLines(pen,new[]{new PointF(198,111),new PointF(201,104),new PointF(219,104),new PointF(222,111),new PointF(222,119),new PointF(198,119),new PointF(198,111),new PointF(205,111),new PointF(207,114),new PointF(213,114),new PointF(215,111),new PointF(222,111)});
             }
-            TextLine(g,dragging?"松开以添加":"拖入文件或文件夹","Microsoft YaHei UI",13,Muted,new RectangleF(20,126,W-40,25),StringAlignment.Center);
+            TextLine(g,dragging?"松开以添加":"拖入文件或文件夹","Microsoft YaHei UI",13,Muted,
+                new RectangleF(20,126,DefaultPanelWidth-40,25),StringAlignment.Center);
+            g.Restore(placeholder);
         }
-        var canvas=g.Save(); g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
+        var canvas=g.Save(); g.SetClip(new Rectangle(0,Header+1,PanelWidth,PanelHeight-Header-2),CombineMode.Intersect);
         g.TranslateTransform(0,Header-scroll);
         foreach(var item in items) {
             if((shelfDragging && item==held) || (dragging && item==exporting)) continue;
-            var r=Box(item); if(r.Bottom<scroll || r.Top>scroll+H-Header) continue;
+            var r=Box(item); if(r.Bottom<scroll || r.Top>scroll+PanelHeight-Header) continue;
             DrawItem(g,item,r);
         }
         g.Restore(canvas);
         if(drawEffects) DrawMovingItem(g);
         if(MaxScroll()>0) {
-            float view=H-Header-13,extent=view+MaxScroll();
+            float view=PanelHeight-Header-13,extent=view+MaxScroll();
             using(var pen=new Pen(Color.FromArgb(92,Muted),2)) {
                 pen.StartCap=pen.EndCap=LineCap.Round;
-                g.DrawLine(pen,W-10,Header+3+view*scroll/extent,W-10,Header+3+view*(scroll+view)/extent);
+                g.DrawLine(pen,PanelWidth-10,Header+3+view*scroll/extent,
+                    PanelWidth-10,Header+3+view*(scroll+view)/extent);
             }
         }
     }
@@ -424,7 +435,7 @@ sealed partial class Shelf
         if(shelfDragging && held!=null) { DrawDraggedIcon(g); return; }
         if(!dragging || exporting==null || recycleHot) return;
         var canvas=g.Save();
-        g.SetClip(new Rectangle(0,Header+1,W,H-Header-2),CombineMode.Intersect);
+        g.SetClip(new Rectangle(0,Header+1,PanelWidth,PanelHeight-Header-2),CombineMode.Intersect);
         g.TranslateTransform(0,Header-scroll);
         DrawItem(g,exporting,Box(exporting));
         g.Restore(canvas);

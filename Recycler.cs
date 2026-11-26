@@ -23,6 +23,7 @@ sealed partial class Shelf
     bool recycleEscapeRegistered;
     PointF dragPointer;
     Bitmap recyclerNebula,recyclerDepth,recyclerDayDepth,intakeIcon;
+    IntakePiece[] intakePieces;
     RectangleF intakeOrigin;
     double dustSeconds,previousFrame;
     float recyclePull,closingFrom;
@@ -123,10 +124,10 @@ sealed partial class Shelf
         EndRecycleGesture();
         Invalidate();
     }
-    static PointF VortexCenter(float mid) {
+    PointF VortexCenter(float mid) {
         return new PointF(SatelliteButtonCenter,mid);
     }
-    static RectangleF RecyclerBounds(float mid) {
+    RectangleF RecyclerBounds(float mid) {
         var center=VortexCenter(mid);
         return RectangleF.FromLTRB(center.X-RecyclerHalfWidth-32,0,
             center.X+RecyclerHalfWidth+32,center.Y+RecyclerHalfHeight+32);
@@ -169,8 +170,13 @@ sealed partial class Shelf
             intakeOrigin=DragIconBounds(new PointF(client.X/scale,client.Y/scale));
         }
         if(!RemoveEntry(entry)) ClearIntake();
+        else if(intakeIcon!=null) intakePieces=PrepareIntakePieces(intakeIcon);
     }
     void ClearIntake() {
+        if(intakePieces!=null) {
+            foreach(var piece in intakePieces) piece.Image.Dispose();
+            intakePieces=null;
+        }
         if(intakeIcon!=null) { intakeIcon.Dispose(); intakeIcon=null; }
     }
     void ResetRecyclerMotion() {

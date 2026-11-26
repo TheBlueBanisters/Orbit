@@ -91,6 +91,11 @@ sealed partial class Shelf
             previous.Dispose();
         }
         public double Seconds { get { return orbit.Elapsed.TotalSeconds; } }
+        public void RefreshAppearance() {
+            if(!Visible || IsDisposed || submitting) return;
+            if(underlay==null) Invalidate();
+            else if(!underlay.Present(Seconds)) UseFallback();
+        }
         public void Open() {
             underlay=new ComposerUnderlay(this,face);
             if(underlay.Present(0)) {
@@ -186,8 +191,8 @@ sealed partial class Shelf
             var g=e.Graphics;
             SatelliteLook.Setup(g,Zoom);
             if(underlay==null) {
-                SatelliteLook.PaintShell(g,face,1);
-                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds);
+                SatelliteLook.PaintShell(g,face,1,shelf.satelliteHalo?Tone:(Color?)null);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds,shelf.satelliteHalo);
             }
             float titleBottom=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight)+SatelliteLook.TitleLineHeight;
             SatelliteLook.PaintStatus(g,new PointF(SatelliteLook.TextStart+1,titleBottom+SatelliteLook.LineGap),Tone,1);
@@ -205,7 +210,8 @@ sealed partial class Shelf
         sealed class ComposerUnderlay : Form
         {
             readonly CapsuleLayer layer;
-            readonly Bitmap backdrop;
+            Bitmap backdrop;
+            bool backdropHalo;
             readonly RectangleF face;
             readonly float zoom;
             readonly Color tone;
@@ -226,7 +232,6 @@ sealed partial class Shelf
                 Bounds=bounds;
                 surfacePosition=bounds.Location;
                 layer=new CapsuleLayer(ClientSize);
-                if(layer.Available) backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom);
             }
             protected override bool ShowWithoutActivation { get { return true; } }
             protected override CreateParams CreateParams {
@@ -269,11 +274,17 @@ sealed partial class Shelf
             }
             public bool Present(double seconds) {
                 if(!layer.Available) return false;
+                bool halo=owner.shelf.satelliteHalo;
+                if(backdrop==null || backdropHalo!=halo) {
+                    backdropHalo=halo;
+                    if(backdrop!=null) backdrop.Dispose();
+                    backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom,halo?tone:(Color?)null);
+                }
                 var g=layer.Graphics;
                 g.Clear(Color.Transparent); g.ResetTransform();
                 g.DrawImageUnscaled(backdrop,Point.Empty);
                 SatelliteLook.Setup(g,zoom);
-                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,seconds);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,seconds,halo);
                 return layer.Present(Handle,surfacePosition);
             }
             protected override void Dispose(bool disposing) {
@@ -477,6 +488,7 @@ sealed partial class Shelf
         const int LaunchFoldMs=125,TravelMs=510,ExpandMs=225;
         const int DeployFoldMs=100,DeployMs=220,DeployOpenMs=168,CollapseMs=190,ReturnMs=690;
         const float MeteorReach=390, MeteorHistory=.65f;
+        readonly Shelf shelf;
         readonly SatelliteMotion mode;
         readonly RectangleF start,end;
         readonly Point origin;
@@ -495,8 +507,9 @@ sealed partial class Shelf
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
         [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
-        public SatelliteFlight(SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
+        public SatelliteFlight(Shelf shelf,SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
             double draftSeconds,string draftText,float draftSize) {
+            this.shelf=shelf;
             this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; this.tone=tone; reminder=item;
             this.draftSeconds=draftSeconds;
             this.draftText=string.IsNullOrWhiteSpace(draftText)?"输入提醒":draftText;
@@ -596,9 +609,10 @@ sealed partial class Shelf
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
-            SatelliteLook.PaintShell(g,face,shellAlpha);
+            bool halo=shelf.satelliteHalo;
+            SatelliteLook.PaintShell(g,face,shellAlpha,halo?tone:(Color?)null);
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds,orbitOpen);
+            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds,halo,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(contentAlpha>0)
                 SatelliteLook.PaintInfo(g,face,draftText,draftFont,tone,SatelliteLook.TitleLineHeight,contentAlpha);

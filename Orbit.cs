@@ -12,8 +12,9 @@ using System.Xml.Linq;
 
 sealed partial class Shelf : Form
 {
-    const int W=420,H=236, Header=44, TileW=72,TileH=58;
-    const int OrganizeButtonX=W-131, OrganizeButtonWidth=49;
+    const int DefaultPanelWidth=420,DefaultPanelHeight=236,Header=44,TileW=72,TileH=58;
+    const int OrganizeButtonWidth=49;
+    int OrganizeButtonX { get { return PanelWidth-131; } }
     sealed class Entry {
         public string Path;
         public Point Position;
@@ -120,6 +121,8 @@ sealed partial class Shelf : Form
         if(!File.Exists(file)) return;
         try {
             var root=XElement.Load(file); theme=(string)root.Attribute("theme")=="day"?"day":"night";
+            satelliteHalo=(string)root.Attribute("satelliteStyle")!="classic";
+            LoadPanelSize(root);
             foreach(var node in root.Elements("entry")) {
                 if(items.Any(i=>StringComparer.OrdinalIgnoreCase.Equals(i.Path,node.Value))) continue;
                 int index=items.Count;
@@ -130,7 +133,10 @@ sealed partial class Shelf : Form
     bool Save() {
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
-            var root=new XElement("orbit",new XAttribute("theme",theme),items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
+            var root=new XElement("orbit",new XAttribute("theme",theme),
+                new XAttribute("satelliteStyle",satelliteHalo?"halo":"classic"),
+                new XAttribute("panelWidth",preferredPanelSize.Width),new XAttribute("panelHeight",preferredPanelSize.Height),
+                items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
             root.Save(file+".tmp");
             if(File.Exists(file)) File.Replace(file+".tmp",file,file+".bak"); else File.Move(file+".tmp",file);
             return true;
@@ -140,23 +146,20 @@ sealed partial class Shelf : Form
     void DockCorner() {
         var area=Screen.PrimaryScreen.WorkingArea;
         float dpi=GetDpiForWindow(Handle)/96f;
-        scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/W,area.Height*.43f/H)));
-        int w=(int)Math.Round(W*scale),h=(int)Math.Round(H*scale);
+        scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/DefaultPanelWidth,area.Height*.43f/DefaultPanelHeight)));
         int gap=(int)Math.Round(12*dpi-(composition?ShadowInset*scale:0));
-        var target=new Rectangle(area.Right-gap-w,area.Top+gap,w,h);
+        var size=FitPanelSize(preferredPanelSize,area,gap);
+        var target=PanelScreenBounds(size,area.Right-gap,area.Top+gap);
         var host=DesktopHost();
         if(host==IntPtr.Zero) return;
         if(GetParent(Handle)!=host) {
             SetWindowLong(Handle,-16,(GetWindowLong(Handle,-16)&0x7fffffff)|0x40000000);
             SetParent(Handle,host);
         }
-        if(RectangleToScreen(ClientRectangle)!=target) {
-            var pos=target.Location; ScreenToClient(host,ref pos);
-            SetWindowPos(Handle,IntPtr.Zero,pos.X,pos.Y,w,h,0x10);
-        }
+        if(RectangleToScreen(ClientRectangle)==target || MovePanel(target,host)) UsePanelSize(size);
     }
     void CheckLayout(int mode=1) {
-        if(shuttingDown) return;
+        if(shuttingDown || resizing!=ResizeEdge.None) return;
         DockCorner();
         int blocked;
         int result=CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked);
@@ -168,7 +171,7 @@ sealed partial class Shelf : Form
     }
     void Reveal() { Show(); CheckLayout(); }
     void OrganizeIcons() {
-        if(organizing || shuttingDown) return;
+        if(organizing || shuttingDown || resizing!=ResizeEdge.None) return;
         organizing=true;
         try {
             DockCorner();
@@ -201,6 +204,7 @@ sealed partial class Shelf : Form
         base.OnFormClosing(e);
         if(e.Cancel) return;
         StopDesktopLayout();
+        FinishResize(false);
         UpdateMask(false);
         RestoreDesktopSorting();
     }
@@ -214,21 +218,21 @@ sealed partial class Shelf : Form
         base.Dispose(disposing);
     }
     Point Logical(Point p) { return new Point((int)(p.X/scale),(int)(p.Y/scale)); }
-    static bool OrganizeHit(Point p) {
+    bool OrganizeHit(Point p) {
         return p.Y>=0 && p.Y<Header && p.X>=OrganizeButtonX && p.X<OrganizeButtonX+OrganizeButtonWidth;
     }
     Point Canvas(Point p) { var q=Logical(p); return new Point(q.X,q.Y-Header+scroll); }
-    static Point Clamp(Point p) { return new Point(Math.Max(3,Math.Min(W-TileW-3,p.X)), Math.Max(2,p.Y)); }
+    Point Clamp(Point p) { return new Point(Math.Max(3,Math.Min(PanelWidth-TileW-3,p.X)),Math.Max(2,p.Y)); }
     Rectangle Box(Entry i) { return new Rectangle(i.Position,new Size(TileW,TileH)); }
-    int MaxScroll() { return items.Count==0?0:Math.Max(0,items.Max(i=>i.Position.Y)+TileH+4-(H-Header)); }
+    int MaxScroll() { return items.Count==0?0:Math.Max(0,items.Max(i=>i.Position.Y)+TileH+4-(PanelHeight-Header)); }
     void SetScroll(int n) { scroll=Math.Max(0,Math.Min(MaxScroll(),n)); Invalidate(); }
     Entry Hit(Point p) { return Logical(p).Y<Header?null:items.LastOrDefault(i=>Box(i).Contains(Canvas(p))); }
-    Point FreeSpot(Point wanted) {
+    Point FreeSpot(Point wanted,Entry moving=null) {
         wanted=Clamp(wanted);
-        Func<Point,bool> free=p=>!items.Any(i=>Box(i).IntersectsWith(new Rectangle(p,new Size(TileW,TileH))));
+        Func<Point,bool> free=p=>!items.Any(i=>i!=moving && Box(i).IntersectsWith(new Rectangle(p,new Size(TileW,TileH))));
         if(free(wanted)) return wanted;
         for(int y=scroll+4;;y+=TileH+3)
-            for(int x=6;x<=W-TileW;x+=TileW+6) if(free(new Point(x,y))) return new Point(x,y);
+            for(int x=6;x<=PanelWidth-TileW-3;x+=TileW+6) if(free(new Point(x,y))) return new Point(x,y);
     }
     protected override void OnDragEnter(DragEventArgs e) {
         base.OnDragEnter(e); SetDrawer(false);
@@ -240,7 +244,7 @@ sealed partial class Shelf : Form
         }
     }
     Point DragPosition(Point client) {
-        var p=Canvas(client); return Clamp(new Point(p.X-grab.X,Math.Min(scroll+H-Header-TileH,p.Y-grab.Y)));
+        var p=Canvas(client); return Clamp(new Point(p.X-grab.X,Math.Min(scroll+PanelHeight-Header-TileH,p.Y-grab.Y)));
     }
     protected override void OnDragOver(DragEventArgs e) {
         base.OnDragOver(e);
@@ -271,6 +275,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
+        if(e.Button==MouseButtons.Left && BeginResize(e.Location)) return;
         if(e.Button==MouseButtons.Left) toolbarPressed=Logical(e.Location).Y<Header;
         if(drawerOpen) return;
         selected=Hit(e.Location);
@@ -281,6 +286,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
+        if(resizing!=ResizeEdge.None) { TrackResize(PointToScreen(e.Location)); return; }
         if(drawerOpen) { UpdateDrawerHover(Logical(e.Location)); return; }
         if(held!=null) {
             if(!shelfDragging && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
@@ -318,8 +324,9 @@ sealed partial class Shelf : Form
             } finally { exporting=null; dragging=false; EndRecycleGesture(); Invalidate(); }
             return;
         }
+        SetResizeHover(ResizeHit(e.Location));
         var point=Logical(e.Location);
-        bool overMenu=point.Y<Header && point.X>W-45;
+        bool overMenu=point.Y<Header && point.X>PanelWidth-45;
         bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
         var hit=Hit(e.Location);
         bool transition=hover!=hit || overMenu!=menuHover;
@@ -334,10 +341,16 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
+        if(!Capture && resizing!=ResizeEdge.None) FinishResize(false);
         if(!Capture && held!=null) { held=null; EndRecycleGesture(); Invalidate(); }
     }
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
+        if(e.Button==MouseButtons.Left && resizing!=ResizeEdge.None) {
+            TrackResize(System.Windows.Forms.Cursor.Position);
+            FinishResize(!RecycleEscapeDown());
+            return;
+        }
         bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
         if(e.Button==MouseButtons.Left) toolbarPressed=false;
         if(e.Button==MouseButtons.Left && held!=null) {
@@ -357,17 +370,18 @@ sealed partial class Shelf : Form
         if(drawerOpen) { if(e.Button==MouseButtons.Left) DrawerClick(p); else SetDrawer(false); return; }
         if(toolbarClick && OrganizeHit(p)) { tip.Hide(this); OrganizeIcons(); }
         else if(toolbarClick && SatelliteHit(p)) CreateSatellite();
-        else if(toolbarClick && p.Y<Header && p.X>W-45) SetDrawer(true);
+        else if(toolbarClick && p.Y<Header && p.X>PanelWidth-45) SetDrawer(true);
         else if(e.Button==MouseButtons.Right) menu.Show(this,e.Location);
     }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen) return; SetScroll(scroll-e.Delta/3); }
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if(drawerOpen || resizing!=ResizeEdge.None) return; SetScroll(scroll-e.Delta/3); }
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
+        if(resizing==ResizeEdge.None) SetResizeHover(ResizeEdge.None);
         satelliteHover=menuHover=organizeHover=false;
         StartTransition(); hover=null; tip.SetToolTip(this,null); Invalidate();
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-        base.OnMouseDoubleClick(e); if(drawerOpen) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
+        base.OnMouseDoubleClick(e); if(drawerOpen || resizing!=ResizeEdge.None) return; var i=Hit(e.Location); if(e.Button!=MouseButtons.Left || i==null) return;
         try { if(!Directory.Exists(i.Path) && !File.Exists(i.Path)) { Notify("找不到原位置："+i.Path); return; }
             Process.Start(new ProcessStartInfo(i.Path){UseShellExecute=true});
         } catch(Exception ex) { Notify(ex.Message); }

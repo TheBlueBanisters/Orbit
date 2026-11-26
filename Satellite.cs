@@ -9,7 +9,7 @@ using System.Windows.Forms;
 sealed partial class Shelf
 {
     const int SatelliteLimit=5;
-    const int SatelliteButtonCenter=W-66;
+    int SatelliteButtonCenter { get { return PanelWidth-66; } }
     const int NormalSatelliteFrameMs=40;
     readonly List<Satellite> satellites=new List<Satellite>();
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
@@ -17,6 +17,7 @@ sealed partial class Shelf
     readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
     SatelliteComposer composer;
     SatelliteReceiver receiver;
+    bool satelliteHalo=true;
     bool satelliteHover;
     int paletteCursor=1;
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -43,8 +44,8 @@ sealed partial class Shelf
         return tones[0];
     }
 
-    static bool SatelliteHit(Point p) {
-        return p.Y>=0 && p.Y<Header && p.X>=W-82 && p.X<W-45;
+    bool SatelliteHit(Point p) {
+        return p.Y>=0 && p.Y<Header && p.X>=PanelWidth-82 && p.X<PanelWidth-45;
     }
     void InitializeSatelliteButton() {
         satelliteButtonFrames.Tick+=delegate {
@@ -123,7 +124,7 @@ sealed partial class Shelf
     void FlySatellite(SatelliteMotion mode,float zoom,RectangleF from,RectangleF to,Point origin,Color tone,Satellite item,Action finish,
         double draftSeconds=0,string draftText=null,float draftSize=SatelliteLook.TitleSize) {
         if(!SystemInformation.IsMenuAnimationEnabled) { finish(); return; }
-        var flight=new SatelliteFlight(mode,zoom,from,to,origin,tone,item,draftSeconds,draftText,draftSize);
+        var flight=new SatelliteFlight(this,mode,zoom,from,to,origin,tone,item,draftSeconds,draftText,draftSize);
         SatelliteReceiver destination=null;
         if(mode==SatelliteMotion.Recall) {
             if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
@@ -141,6 +142,7 @@ sealed partial class Shelf
         });
     }
     void RefreshSatellites() {
+        if(composer!=null) composer.RefreshAppearance();
         foreach(var satellite in satellites) satellite.RefreshSurface();
     }
     void CloseSatellites() {
@@ -169,6 +171,7 @@ sealed partial class Shelf
         RectangleF face;
         CapsuleLayer layer;
         Bitmap backdrop;
+        bool backdropHalo;
         Font titleFont;
         readonly double startingPhase;
         public Color Tone { get; private set; }
@@ -209,7 +212,6 @@ sealed partial class Shelf
             layer=new CapsuleLayer(ClientSize);
             if(layer.Available) {
                 SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|Layered);
-                backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom);
             } else UseRegion();
         }
         Point FindFreeAnchor(Rectangle work,int x,int y) {
@@ -317,6 +319,11 @@ sealed partial class Shelf
         public void RefreshSurface() {
             if(!Visible || IsDisposed || recalling) return;
             if(!layer.Available) { Invalidate(); return; }
+            if(backdrop==null || backdropHalo!=shelf.satelliteHalo) {
+                backdropHalo=shelf.satelliteHalo;
+                if(backdrop!=null) backdrop.Dispose();
+                backdrop=SatelliteLook.CreateBackdrop(ClientSize,face,zoom,backdropHalo?Tone:(Color?)null);
+            }
             var g=layer.Graphics;
             g.Clear(Color.Transparent);
             g.ResetTransform();
@@ -329,12 +336,12 @@ sealed partial class Shelf
             UseRegion(); Invalidate();
         }
         void PaintReminderContents(Graphics g) {
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds,shelf.satelliteHalo);
             PaintContents(g,face,1);
         }
         protected override void OnPaint(PaintEventArgs e) {
             SatelliteLook.Setup(e.Graphics,zoom);
-            SatelliteLook.PaintShell(e.Graphics,face,1);
+            SatelliteLook.PaintShell(e.Graphics,face,1,shelf.satelliteHalo?Tone:(Color?)null);
             PaintReminderContents(e.Graphics);
         }
         protected override void Dispose(bool disposing) {
