@@ -18,7 +18,7 @@ sealed partial class Shelf
         readonly ToolTip hints=new ToolTip();
         readonly SatellitePressFeedback pressFeedback=new SatellitePressFeedback();
         readonly SatelliteSchedule schedule=new SatelliteSchedule();
-        readonly Stopwatch scheduleChange=new Stopwatch();
+        readonly Stopwatch scheduleChange=new Stopwatch(),outcomeHint=new Stopwatch();
         readonly Timer openOnClick=new Timer { Interval=StarClickDelayMs };
         SatelliteScheduleEditor scheduleEditor;
         string scheduleMark,previousScheduleMark;
@@ -213,7 +213,11 @@ sealed partial class Shelf
         bool IsTarget(RectangleF bounds,Point p) {
             return SatelliteLook.IsOnCore(bounds,new PointF(p.X/Zoom,p.Y/Zoom),SatelliteLook.TargetRadius+2);
         }
-        bool HasTransientFeedback { get { return pressFeedback.Active || ScheduleEase<1; } }
+        bool OverFace(RectangleF bounds,Point p) {
+            return SatelliteLook.Contains(bounds,new PointF(p.X/Zoom,p.Y/Zoom));
+        }
+        bool ShowingOutcome { get { return outcomeHint.IsRunning && outcomeHint.ElapsedMilliseconds<1150; } }
+        bool HasTransientFeedback { get { return pressFeedback.Active || ScheduleEase<1 || ShowingOutcome; } }
         float ScheduleEase {
             get { return scheduleChange.IsRunning?Smooth(Fraction(scheduleChange.ElapsedMilliseconds/160f)):1; }
         }
@@ -226,10 +230,22 @@ sealed partial class Shelf
             if(schedule.Mode==SatelliteTaskMode.Reminder) DismissScheduleEditor(true);
             else OpenScheduleEditor();
         }
+        void ToggleOutcome() {
+            if(submitting || dragging) return;
+            schedule.ToggleOutcome();
+            outcomeHint.Restart();
+            AccessibleDescription=SatelliteLook.DraftStatusText+" · "+schedule.OutcomeLabel;
+            if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule.OutcomeLabel);
+            FlashStar();
+        }
+        void HandleRightClick(RectangleF bounds,Point location) {
+            if(IsDragPoint(bounds,location)) CycleTask();
+            else if(OverFace(bounds,location)) ToggleOutcome();
+        }
         void OpenScheduleEditor() {
             if(scheduleEditor==null)
                 scheduleEditor=new SatelliteScheduleEditor(shelf,Tone,Zoom,SelectTimer,SelectDeadline,
-                    delegate { DismissScheduleEditor(true); });
+                    delegate { DismissScheduleEditor(true); },ToggleOutcome);
             scheduleEditor.Open(this,schedule,FaceOnScreen);
         }
         void DismissScheduleEditor(bool animate) {
@@ -329,7 +345,7 @@ sealed partial class Shelf
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
             if(underlay!=null) return;
-            if(e.Button==MouseButtons.Right && IsDragPoint(face,e.Location)) CycleTask();
+            if(e.Button==MouseButtons.Right) HandleRightClick(face,e.Location);
             if(e.Button==MouseButtons.Left) {
                 EndDrag(IsDragPoint(face,e.Location),IsTarget(face,e.Location));
                 if(!IsDisposed) Capture=false;
@@ -358,13 +374,15 @@ sealed partial class Shelf
             }
             var status=SatelliteLook.StatusPosition(face,SatelliteLook.TitleLineHeight);
             SatelliteLook.PaintStatus(g,status,SatelliteLook.DraftStatusText,Tone,opacity,daylight);
-            float ease=ScheduleEase;
-            if(previousScheduleMark!=null && ease<.55f)
-                SatelliteLook.PaintStatus(g,new PointF(status.X+76,status.Y),"· "+previousScheduleMark,Tone,
-                    opacity*(1-ease/.55f),daylight);
-            if(scheduleMark!=null)
-                SatelliteLook.PaintStatus(g,new PointF(status.X+76,status.Y),"· "+scheduleMark,Tone,
-                    opacity*Fraction((ease-.35f)/.65f),daylight);
+            var detail=new PointF(status.X+76,status.Y);
+            if(ShowingOutcome) SatelliteLook.PaintStatus(g,detail,"· "+schedule.OutcomeLabel,Tone,opacity,daylight);
+            else {
+                float ease=ScheduleEase;
+                if(previousScheduleMark!=null && ease<.55f)
+                    SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,opacity*(1-ease/.55f),daylight);
+                if(scheduleMark!=null)
+                    SatelliteLook.PaintStatus(g,detail,"· "+scheduleMark,Tone,opacity*Fraction((ease-.35f)/.65f),daylight);
+            }
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
             checkCenter.Y+=face.Top-this.face.Top;
@@ -538,7 +556,7 @@ sealed partial class Shelf
                 if(m.Msg==0x0084 && !Capture) {
                     long packed=m.LParam.ToInt64();
                     var pointer=new Point((short)(packed&0xffff),(short)((packed>>16)&0xffff));
-                    if(awaitingEditor || !owner.IsDragPoint(face,PointToClient(pointer))) { m.Result=new IntPtr(-1); return; }
+                    if(awaitingEditor || !owner.OverFace(face,PointToClient(pointer))) { m.Result=new IntPtr(-1); return; }
                 }
                 base.WndProc(ref m);
             }
@@ -550,13 +568,13 @@ sealed partial class Shelf
             }
             protected override void OnMouseMove(MouseEventArgs e) {
                 base.OnMouseMove(e);
-                Cursor=owner.StarPointer;
+                Cursor=owner.IsDragPoint(face,e.Location)?owner.StarPointer:Cursors.Default;
                 if(Capture) owner.MoveStar();
             }
             protected override void OnMouseUp(MouseEventArgs e) {
                 base.OnMouseUp(e);
-                if(e.Button==MouseButtons.Right && owner.IsDragPoint(face,e.Location)) {
-                    owner.CycleTask(); return;
+                if(e.Button==MouseButtons.Right) {
+                    owner.HandleRightClick(face,e.Location); return;
                 }
                 if(e.Button!=MouseButtons.Left || !Capture) return;
                 owner.EndDrag(owner.IsDragPoint(face,e.Location),owner.IsTarget(face,e.Location));
@@ -662,20 +680,23 @@ sealed partial class Shelf
 
     sealed class SatelliteReceiver : Form
     {
-        const float ReceiverMs=465, AfterimageMs=760;
+        const float ReceiverMs=465, AfterimageMs=760, VortexCloseMs=470;
+        readonly Shelf shelf;
         readonly Timer frames=new Timer { Interval=16 };
         readonly Stopwatch visibleFor=new Stopwatch(), sinceLanding=new Stopwatch(), buttonClock;
+        readonly Stopwatch vortexOpen=new Stopwatch(), vortexLanding=new Stopwatch();
         readonly CapsuleLayer layer;
         readonly Color panel,ink,edge;
         readonly Point position;
         readonly float impactReach;
-        int returning;
-        bool received;
+        int returning,overdueReturning;
+        bool received,swallowed;
         Color tone;
         public Point Origin { get; private set; }
         public float Zoom { get; private set; }
 
-        public SatelliteReceiver(Point origin,float zoom,Color panel,Color ink,Color edge,Stopwatch buttonClock) {
+        public SatelliteReceiver(Shelf shelf,Point origin,float zoom,Color panel,Color ink,Color edge,Stopwatch buttonClock) {
+            this.shelf=shelf;
             Origin=origin; Zoom=zoom; this.panel=panel; this.ink=ink; this.edge=edge; this.buttonClock=buttonClock;
             Text="Orbit 卫星接收";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
@@ -697,26 +718,44 @@ sealed partial class Shelf
             if(m.Msg==0x0084) { m.Result=new IntPtr(-1); return; }
             base.WndProc(ref m);
         }
-        public void WaitForSatellite(Color incoming) {
+        public void WaitForSatellite(Color incoming,bool overdue) {
             if(!layer.Available) { Dispose(); return; }
-            if(returning==0) { sinceLanding.Reset(); received=false; }
-            returning++;
+            if(overdue) {
+                if(overdueReturning==0) { vortexLanding.Reset(); swallowed=false; }
+                vortexOpen.Start();
+                overdueReturning++;
+            } else {
+                if(returning==0) { sinceLanding.Reset(); received=false; tone=incoming; }
+                returning++;
+            }
             if(Visible) return;
-            tone=incoming;
             visibleFor.Restart();
             if(!Render()) { Dispose(); return; }
             Show(); frames.Start();
         }
-        public void Receive(Color arriving,bool reached) {
+        public void Receive(Color arriving,bool reached,bool overdue) {
+            if(overdue) {
+                if(overdueReturning>0) overdueReturning--;
+                swallowed=reached;
+                vortexLanding.Restart();
+                return;
+            }
             if(returning>0) returning--;
+            if(vortexOpen.IsRunning) { sinceLanding.Reset(); received=false; return; }
             if(reached || returning==0) {
                 tone=arriving; received=reached;
                 sinceLanding.Restart();
             }
         }
         bool Render() {
-            float landing=sinceLanding.IsRunning?(float)sinceLanding.Elapsed.TotalMilliseconds:0;
-            if(returning==0 && landing>=(received?AfterimageMs:ReceiverMs)) return false;
+            if(!shelf.ready) return false;
+            if(vortexOpen.IsRunning) {
+                float swallowedFor=(float)vortexLanding.Elapsed.TotalMilliseconds;
+                if(overdueReturning>0 || swallowedFor<VortexCloseMs) return RenderVortex(swallowedFor);
+                vortexOpen.Reset();
+            }
+            float landing=(float)sinceLanding.Elapsed.TotalMilliseconds;
+            if(returning==0 && (!sinceLanding.IsRunning || landing>=(received?AfterimageMs:ReceiverMs))) return false;
             float appearance=Smooth(Fraction((float)visibleFor.Elapsed.TotalMilliseconds/115));
             float fade=appearance;
             if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
@@ -744,6 +783,22 @@ sealed partial class Shelf
                     Alpha(received?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
             }
             if(received && landing<AfterimageMs) PaintImpact(g,center,accent,landing,appearance,impactReach);
+            return layer.Present(Handle,position);
+        }
+        bool RenderVortex(float milliseconds) {
+            double seconds=vortexOpen.Elapsed.TotalSeconds;
+            float alpha=Smooth(Fraction((float)seconds/.18f));
+            if(overdueReturning==0) alpha*=1-Smooth(Fraction((milliseconds-105)/(VortexCloseMs-105)));
+            float pull=swallowed?1-Smooth(Fraction(milliseconds/285)):0;
+            var g=layer.Graphics;
+            g.Clear(Color.Transparent); SatelliteLook.Setup(g,Zoom);
+            var center=new PointF(ClientSize.Width/(2*Zoom),ClientSize.Height/(2*Zoom));
+            using(var plate=Rounded(Centered(new SizeF(31,30),center),9))
+            using(var brush=new SolidBrush(Alpha(panel,alpha*.94f))) g.FillPath(brush,plate);
+            double flow=seconds*1.16;
+            shelf.PaintNebula(g,center,alpha,pull,true,flow);
+            shelf.PaintDust(g,center,alpha*.82f,pull,flow);
+            if(swallowed) shelf.PaintIntakeSurge(g,center,2.8,milliseconds,SatelliteLook.WarningTone);
             return layer.Present(Handle,position);
         }
         static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach) {
@@ -816,12 +871,15 @@ sealed partial class Shelf
         readonly Stopwatch clock=new Stopwatch();
         readonly CapsuleLayer layer;
         Action<bool> arrived;
+        readonly bool overdueRecall,completedRecall;
         bool fineTimer;
 
         public SatelliteFlight(Shelf shelf,SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
             Form destination,SatelliteComposer draft) {
             this.shelf=shelf; this.destination=destination; this.draft=draft;
             this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; this.tone=tone; reminder=item;
+            overdueRecall=mode==SatelliteMotion.Recall && item!=null && item.Expired;
+            completedRecall=mode==SatelliteMotion.Recall && item!=null && item.Completed;
             if(draft!=null) draftMotion=draft.Motion;
             if(mode==SatelliteMotion.Recall && draft!=null) {
                 draftText=draft.ReminderText.Length==0?"输入提醒":draft.ReminderText;
@@ -868,7 +926,14 @@ sealed partial class Shelf
         PointF CoreAnchor(RectangleF rect) { return new PointF(rect.Left+SatelliteLook.CoreOffset*zoom,Center(rect).Y); }
         PointF Travel(PointF a,PointF b,float t) {
             float k=Smooth(t);
-            return new PointF(Mix(a.X,b.X,k),Mix(a.Y,b.Y,k)-(float)Math.Sin(k*Math.PI)*48*zoom);
+            var point=new PointF(Mix(a.X,b.X,k),Mix(a.Y,b.Y,k)-(float)Math.Sin(k*Math.PI)*48*zoom);
+            if(overdueRecall && t>.76f) {
+                float entry=Fraction((t-.76f)/.24f);
+                float reach=11*zoom*(float)Math.Sin(entry*Math.PI);
+                double twist=Math.Atan2(b.Y-a.Y,b.X-a.X)+entry*4.5;
+                point=VortexPoint(point,reach,twist);
+            }
+            return point;
         }
         void RenderFrame() {
             var surface=destination??this;
@@ -938,14 +1003,24 @@ sealed partial class Shelf
             g.Clear(Color.Transparent);
             SatelliteLook.Setup(g,zoom);
             float daylight=shelf.daylight;
-            SatelliteLook.PaintShell(g,face,shellAlpha,daylight,tone);
+            bool warning=reminder!=null && reminder.Expired;
             var motion=(reminder==null?draftMotion:reminder.Motion).Fade(shellAlpha);
-            SatelliteLook.PaintRimReflection(g,face,tone,daylight,motion);
+            if(warning) SatelliteLook.PaintWarningShell(g,face,daylight,shellAlpha,0);
+            else {
+                SatelliteLook.PaintShell(g,face,shellAlpha,daylight,tone);
+                SatelliteLook.PaintRimReflection(g,face,tone,daylight,motion);
+            }
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            if(reminder!=null && reminder.Expired) {
-                SatelliteLook.PaintWarningShell(g,face,daylight,shellAlpha,0);
-                SatelliteLook.PaintWarningMark(g,core,coreScale,daylight,1,0);
-            } else SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
+            if(overdueRecall) {
+                float change=Smooth(Fraction((ms-21)/134));
+                float consumed=Smooth(Fraction((travel-.82f)/.18f));
+                SatelliteLook.PaintWarningMark(g,core,coreScale*Mix(1,.65f,change),daylight,1-change,0);
+                SatelliteLook.PaintResultStar(g,core,coreScale*Mix(.66f,1,change)*Mix(1,.18f,consumed),
+                    SatelliteLook.WarningTone,daylight,change*(1-consumed),.76f);
+            } else if(completedRecall || (reminder!=null && reminder.Completed)) {
+                SatelliteLook.PaintResultStar(g,core,coreScale,tone,daylight,1,.44f);
+            } else if(warning) SatelliteLook.PaintWarningMark(g,core,coreScale,daylight,1,0);
+            else SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(mode==SatelliteMotion.Launch) draft.PaintEditor(g,face,contentAlpha);
             else if(draftFont!=null) {
@@ -987,8 +1062,9 @@ sealed partial class Shelf
             if(reach<1) return;
             float strength=Smooth(Fraction(progress/.055f))*(1-Smooth(Fraction((progress-.92f)/.08f)));
             float nx=-dy/reach,ny=dx/reach;
-            var flame=SatelliteLook.OrbitColor(tone);
-            var hot=Color.FromArgb((flame.R+3*255)/4,(flame.G+3*255)/4,(flame.B+3*255)/4);
+            if(completedRecall) strength*=.72f;
+            var flame=SatelliteLook.OrbitColor(overdueRecall?SatelliteLook.WarningTone:tone);
+            var hot=ParticleColor(flame,Color.White,overdueRecall?.53f:.75f);
             PaintStreak(g,points,nx,ny,32,Alpha(flame,.075f*strength));
             PaintStreak(g,points,nx,ny,23,Alpha(flame,.14f*strength));
             PaintStreak(g,points,nx,ny,15,Alpha(flame,.30f*strength));

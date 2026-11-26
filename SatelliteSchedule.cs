@@ -8,10 +8,13 @@ using System.Windows.Forms;
 sealed partial class Shelf
 {
     enum SatelliteTaskMode { Reminder, Timer, Deadline }
+    enum SatelliteOutcome { TimeLimit, Completion }
 
     sealed class SatelliteSchedule
     {
         public SatelliteTaskMode Mode { get; private set; }
+        public SatelliteOutcome Outcome { get; private set; }
+        public string OutcomeLabel { get { return Outcome==SatelliteOutcome.Completion?"完成向":"时限向"; } }
         public DateTimeOffset End { get; private set; }
         public bool Running { get { return End!=default(DateTimeOffset) && !finished; } }
         public bool Finished { get { return finished; } }
@@ -28,6 +31,9 @@ sealed partial class Shelf
             }
         }
 
+        public void ToggleOutcome() {
+            Outcome=Outcome==SatelliteOutcome.Completion?SatelliteOutcome.TimeLimit:SatelliteOutcome.Completion;
+        }
         public void Next() {
             Mode=(SatelliteTaskMode)(((int)Mode+1)%3);
             End=deadline=default(DateTimeOffset);
@@ -89,6 +95,7 @@ sealed partial class Shelf
         }
         public string Status(DateTimeOffset now) {
             if(Mode==SatelliteTaskMode.Reminder) return SatelliteLook.StatusText;
+            if(finished && Outcome==SatelliteOutcome.Completion) return "计时完成";
             if(Mode==SatelliteTaskMode.Deadline)
                 return finished?"已到截止时间":Running?"截止 "+End.ToString("HH:mm",CultureInfo.InvariantCulture):"设置今日截止";
             if(finished) return "定时已到期";
@@ -117,15 +124,16 @@ sealed partial class Shelf
         }
     }
 
-    sealed class DeadlineRim : IDisposable
+    sealed class ScheduleRim : IDisposable
     {
         readonly GraphicsPath track=new GraphicsPath(), fill=new GraphicsPath();
         readonly PointF[] points;
         readonly float[] distances;
         readonly float perimeter;
         float last=-1;
+        PointF tip;
 
-        public DeadlineRim(RectangleF rim,float r) {
+        public ScheduleRim(RectangleF rim,float r) {
             float d=2*r;
             track.AddLine(Center(rim).X,rim.Top,rim.Right-r,rim.Top);
             track.AddArc(rim.Right-d,rim.Top,d,d,270,90);
@@ -153,7 +161,8 @@ sealed partial class Shelf
                 if(distances[i]<=stop) { fill.AddLine(points[i-1],points[i]); continue; }
                 var a=points[i-1]; var b=points[i];
                 float t=(stop-distances[i-1])/(distances[i]-distances[i-1]);
-                if(t>0) fill.AddLine(a,new PointF(Mix(a.X,b.X,t),Mix(a.Y,b.Y,t)));
+                tip=new PointF(Mix(a.X,b.X,t),Mix(a.Y,b.Y,t));
+                if(t>0) fill.AddLine(a,tip);
                 break;
             }
         }
@@ -161,15 +170,20 @@ sealed partial class Shelf
             if(opacity<.005f) return;
             var ink=SatelliteLook.StatusInk(tone,daylight);
             var light=SatelliteLook.OrbitColor(tone);
-            var stroke=Color.FromArgb((ink.R+light.R)/2,(ink.G+light.G)/2,(ink.B+light.B)/2);
-            using(var basePen=new Pen(Alpha(ink,.27f*opacity),1.15f)) g.DrawPath(basePen,track);
+            var stroke=ParticleColor(ink,light,Mix(.68f,.32f,daylight));
+            using(var basePen=new Pen(Alpha(SatelliteLook.TitleInk(daylight),.24f*opacity),1.1f))
+                g.DrawPath(basePen,track);
             if(amount<=0) return;
-            SetFill(amount);
-            var path=amount>=.999f?track:fill;
-            using(var halo=new Pen(Alpha(light,.20f*opacity),4.5f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
-            using(var center=new Pen(Alpha(stroke,.98f*opacity),1.7f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+            bool full=amount>=.999f;
+            if(!full) SetFill(amount);
+            var path=full?track:fill;
+            using(var halo=new Pen(Alpha(light,.25f*opacity),4.3f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
+            using(var center=new Pen(Alpha(stroke,opacity),1.9f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
                 g.DrawPath(halo,path); g.DrawPath(center,path);
             }
+            if(!full && amount>.004f)
+                using(var head=new SolidBrush(Alpha(ParticleColor(stroke,Color.White,Mix(.53f,.15f,daylight)),opacity)))
+                    g.FillEllipse(head,tip.X-1.7f,tip.Y-1.7f,3.4f,3.4f);
         }
         public void Dispose() { track.Dispose(); fill.Dispose(); }
     }
@@ -185,7 +199,7 @@ sealed partial class Shelf
         readonly Color tone;
         readonly float scale;
         readonly Font ui,clock;
-        readonly Label title=new Label(), hint=new Label();
+        readonly Label title=new Label(), hint=new Label(), outcomeLabel=new Label();
         readonly TextBox time=new TextBox();
         readonly DeadlineInput deadlineTime=new DeadlineInput();
         readonly ScheduleButton[] presets=new ScheduleButton[Minutes.Length];
@@ -194,7 +208,7 @@ sealed partial class Shelf
         readonly Stopwatch elapsed=new Stopwatch();
         readonly Action<int> selectTimer;
         readonly Func<string,string> setDeadline;
-        readonly Action dismissed;
+        readonly Action dismissed,toggleOutcome;
         Point resting;
         int direction;
         double from;
@@ -204,9 +218,9 @@ sealed partial class Shelf
         ScheduleShell shell;
 
         public SatelliteScheduleEditor(Shelf shelf,Color tone,float scale,Action<int> selectTimer,
-            Func<string,string> setDeadline,Action dismissed) {
+            Func<string,string> setDeadline,Action dismissed,Action toggleOutcome) {
             this.shelf=shelf; this.tone=tone; this.scale=scale;
-            this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed;
+            this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed; this.toggleOutcome=toggleOutcome;
             ui=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);
             clock=new Font("Consolas",14.5f*scale,FontStyle.Regular,GraphicsUnit.Pixel);
             Text="Orbit 卫星任务";
@@ -215,6 +229,8 @@ sealed partial class Shelf
             Font=ui;
             title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
             hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
+            outcomeLabel.TextAlign=ContentAlignment.MiddleRight; outcomeLabel.TabStop=false;
+            outcomeLabel.AccessibleName="到期方式，右键切换";
             time.TextAlign=HorizontalAlignment.Center;
             time.AccessibleName="自定义时长，分钟数或小时冒号分钟";
             time.MaxLength=16;
@@ -225,13 +241,15 @@ sealed partial class Shelf
                 editor.TextChanged+=delegate { if(error) DisplayHint(null); };
             }
             confirm.Text="确定"; confirm.Click+=delegate { Submit(); };
-            Controls.AddRange(new Control[]{title,hint,time,deadlineTime,confirm});
+            Controls.AddRange(new Control[]{title,hint,outcomeLabel,time,deadlineTime,confirm});
+            foreach(Control control in new Control[]{this,title,hint,outcomeLabel,confirm}) control.MouseUp+=OnFrameMouseUp;
             for(int i=0;i<Minutes.Length;i++) {
                 int duration=Minutes[i];
                 var button=new ScheduleButton(false) {
                     Text=duration+" 分钟", AccessibleName=duration+" 分钟", TabIndex=i
                 };
                 button.Click+=delegate { if(open) this.selectTimer(duration); };
+                button.MouseUp+=OnFrameMouseUp;
                 presets[i]=button;
                 Controls.Add(button);
             }
@@ -248,8 +266,18 @@ sealed partial class Shelf
         bool Deadline { get { return mode==SatelliteTaskMode.Deadline; } }
         TextBoxBase TimeField { get { return Deadline?(TextBoxBase)deadlineTime:time; } }
         float EditRow { get { return Deadline?DeadlineRow:DurationRow; } }
+        void OnFrameMouseUp(object sender,MouseEventArgs e) {
+            if(open && e.Button==MouseButtons.Right) toggleOutcome();
+        }
+        public void SetOutcome(string name) {
+            outcomeLabel.Text=name;
+            outcomeLabel.AccessibleDescription=name;
+        }
         void DisplayHint(string failure) {
             error=failure!=null;
+            hint.Bounds=Deadline?Row(31,27,error?FieldX-36:72,17):
+                Row(15,EditRow,error?FieldX-21:84,ControlHeight);
+            outcomeLabel.Visible=!error;
             hint.Text=failure??(Deadline?"24 小时制":"自定义时长");
             TimeField.AccessibleDescription=failure;
             ApplyTheme();
@@ -289,7 +317,8 @@ sealed partial class Shelf
             SetContentRegion();
             title.Text=deadline?"今日截止":"定时任务";
             title.Bounds=Row(31,deadline?6:7,82,24);
-            hint.Bounds=deadline?Row(31,27,FieldX-36,17):Row(15,EditRow,FieldX-21,ControlHeight);
+            outcomeLabel.Bounds=deadline?Row(108,27,52,17):Row(108,EditRow,52,ControlHeight);
+            SetOutcome(schedule.OutcomeLabel);
             var edit=Row(FieldX,EditRow,FieldWidth,ControlHeight);
             time.Visible=!deadline; deadlineTime.Visible=deadline;
             var editor=TimeField;
@@ -308,8 +337,7 @@ sealed partial class Shelf
             AcceptButton=confirm;
             ActiveControl=editor;
             ResumeLayout(false);
-            DisplayHint(null);
-            if(deadline && selected.Length==0) hint.Text="今天已无可选时间";
+            DisplayHint(deadline && selected.Length==0?"今天已无可选时间":null);
             Follow(anchor);
             bool animate=SystemInformation.IsMenuAnimationEnabled;
             from=wasOpen?Math.Min(Opacity,.72):.15;
@@ -377,6 +405,7 @@ sealed partial class Shelf
             time.BackColor=deadlineTime.BackColor=fieldColor;
             time.ForeColor=deadlineTime.ForeColor=shelf.Ink;
             Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
+            outcomeLabel.ForeColor=accent;
             foreach(var button in presets) button.SetColors(shelf.Ink,accent);
             confirm.SetColors(shelf.Ink,accent);
             if(Visible && open) Place(Location);

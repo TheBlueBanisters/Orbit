@@ -21,29 +21,30 @@ sealed partial class Shelf
         public const float MinimumTitleSize=12.5f;
         static readonly string TitleFamily=ChooseFamily("Noto Serif SC Medium","Noto Serif SC","Microsoft YaHei UI");
         static readonly Font StatusFont=new Font(ChooseFamily("Noto Sans SC","Microsoft YaHei UI"),14,FontStyle.Regular,GraphicsUnit.Pixel);
+        public static readonly Color WarningTone=Color.FromArgb(242,73,96);
         public static readonly Color[] Palette={
             Color.FromArgb(0x8a,0xbb,0xa6),Color.FromArgb(0x9e,0xcb,0xe5),
-            Color.FromArgb(0xd5,0xb8,0x8e),Color.FromArgb(0xdc,0x89,0x89),Color.FromArgb(0xc9,0xcd,0xd2)
+            Color.FromArgb(0xd5,0xb8,0x8e),Color.FromArgb(0xb8,0xa8,0xd8),Color.FromArgb(0xc9,0xcd,0xd2)
         };
         static readonly Color[] OrbitPalette={
             Color.FromArgb(138,246,181),Color.FromArgb(155,220,255),Color.FromArgb(255,221,145),
-            Color.FromArgb(255,153,164),Color.FromArgb(226,233,241)
+            Color.FromArgb(209,180,255),Color.FromArgb(226,233,241)
         };
         static readonly Color[] DayCorePalette={
             Color.FromArgb(88,191,158),Color.FromArgb(112,191,233),Color.FromArgb(221,176,103),
-            Color.FromArgb(229,139,153),Color.FromArgb(170,186,204)
+            Color.FromArgb(169,141,218),Color.FromArgb(170,186,204)
         };
         static readonly Color[] NightOrbitPalette={
             Color.FromArgb(109,242,209),Color.FromArgb(112,224,253),Color.FromArgb(255,225,151),
-            Color.FromArgb(252,161,191),Color.FromArgb(198,220,243)
+            Color.FromArgb(202,169,250),Color.FromArgb(198,220,243)
         };
         static readonly Color[] DayOrbitPalette={
             Color.FromArgb(97,214,191),Color.FromArgb(131,218,246),Color.FromArgb(241,204,128),
-            Color.FromArgb(246,169,193),Color.FromArgb(191,211,230)
+            Color.FromArgb(199,168,239),Color.FromArgb(191,211,230)
         };
         static readonly Color[] DayStatusPalette={
             Color.FromArgb(46,90,78),Color.FromArgb(47,92,119),Color.FromArgb(110,80,35),
-            Color.FromArgb(128,63,73),Color.FromArgb(71,86,105)
+            Color.FromArgb(92,67,138),Color.FromArgb(71,86,105)
         };
         static readonly Bitmap[,] CoreBeds=new Bitmap[2,Palette.Length];
         static readonly float[] ShadowWidths={11,8,5,2.4f};
@@ -198,6 +199,36 @@ sealed partial class Shelf
             }
             g.Restore(state);
         }
+        public static void PaintResultStar(Graphics g,PointF center,float scale,Color tone,float daylight,float opacity,float glow) {
+            if(opacity<.005f || scale<=0) return;
+            var state=g.Save();
+            g.TranslateTransform(center.X,center.Y);
+            g.ScaleTransform(scale,scale);
+            bool warning=tone==WarningTone;
+            var tint=OrbitColor(tone);
+            var edge=Tint(tint,StatusInk(tone,daylight),warning?0:.32f*daylight);
+            var core=Tint(tint,Color.White,warning?.49f:Mix(.56f,.34f,daylight));
+            float reach=Mix(21,28,glow);
+            using(var mist=new GraphicsPath()) {
+                mist.AddEllipse(-reach,-reach,2*reach,2*reach);
+                using(var wash=new PathGradientBrush(mist) {
+                    CenterColor=Alpha(tint,opacity*Mix(.21f,.43f,glow)),
+                    SurroundColors=new[]{Alpha(tint,0)}
+                }) g.FillPath(wash,mist);
+            }
+            using(var star=new GraphicsPath()) {
+                star.AddBezier(0,-17,2.1f,-6,4.6f,-2.5f,14.5f,0);
+                star.AddBezier(14.5f,0,4.6f,2.5f,2.1f,6,0,17);
+                star.AddBezier(0,17,-2.1f,6,-4.6f,2.5f,-14.5f,0);
+                star.AddBezier(-14.5f,0,-4.6f,-2.5f,-2.1f,-6,0,-17);
+                star.CloseFigure();
+                using(var shine=new PathGradientBrush(star) {
+                    CenterPoint=PointF.Empty,CenterColor=Alpha(core,opacity),
+                    SurroundColors=new[]{Alpha(edge,.92f*opacity)}
+                }) g.FillPath(shine,star);
+            }
+            g.Restore(state);
+        }
         public static void PaintRimReflection(Graphics g,RectangleF face,Color tone,float daylight,SatelliteFrame motion) {
             if(motion.Waiting<.008f) return;
             const double period=5.4;
@@ -236,7 +267,7 @@ sealed partial class Shelf
         }
         static int PaletteIndex(Color tone) { return Math.Max(0,Array.IndexOf(Palette,tone)); }
         public static Color OrbitColor(Color tone) {
-            return OrbitPalette[PaletteIndex(tone)];
+            return tone==WarningTone?Color.FromArgb(255,101,118):OrbitPalette[PaletteIndex(tone)];
         }
         public static Color CoreDotColor(Color tone) {
             Color light=OrbitColor(tone);

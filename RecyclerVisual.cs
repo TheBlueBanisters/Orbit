@@ -26,7 +26,7 @@ sealed partial class Shelf
         public RectangleF Bounds;
     }
 
-    void PaintNebula(Graphics g,PointF center,float fade,float pull,bool animate) {
+    void PaintNebula(Graphics g,PointF center,float fade,float pull,bool animate,double seconds) {
         if(fade<.01f) return;
         float radius=Mix(9,VortexRadius+.8f*pull,fade);
         var disc=new RectangleF(-radius,-radius,2*radius,2*radius);
@@ -34,12 +34,12 @@ sealed partial class Shelf
         g.InterpolationMode=InterpolationMode.Bilinear;
         g.TranslateTransform(center.X,center.Y);
         PaintRecyclerImage(g,recyclerDepth,disc,fade*(1-daylight));
-        g.RotateTransform(32-(float)(dustSeconds*VortexSpin%360));
+        g.RotateTransform(32-(float)(seconds*VortexSpin%360));
         PaintRecyclerImage(g,recyclerDayDepth,disc,fade*daylight);
         PaintRecyclerImage(g,recyclerNebula,disc,fade*(.86f+.14f*pull),daylight);
         if(animate) {
             for(int layer=0;layer<2;layer++) {
-                float t=(float)((dustSeconds*.62+layer*.5)%1);
+                float t=(float)((seconds*.62+layer*.5)%1);
                 float opacity=(float)Math.Sin(t*Math.PI)*fade*(.36f+.23f*pull);
                 float reach=radius*Mix(.92f,.28f,t*t);
                 var wisp=g.Save();
@@ -168,14 +168,14 @@ sealed partial class Shelf
     static Color ParticleColor(Color shadow,Color light,float t) {
         return Color.FromArgb((int)Mix(shadow.R,light.R,t),(int)Mix(shadow.G,light.G,t),(int)Mix(shadow.B,light.B,t));
     }
-    void PaintDust(Graphics g,PointF center,float fade,float pull) {
+    void PaintDust(Graphics g,PointF center,float fade,float pull,double seconds) {
         var deep=ThemeColor(0x42608a,0x436480);
         var teal=ThemeColor(0x8adbcf,0x337f88);
         var blue=ThemeColor(0x85a8df,0x476da9);
         using(var line=RoundedTrailPen())
         using(var glow=RoundedTrailPen()) {
             foreach(var particle in dust) {
-                float t=(float)((dustSeconds/particle.Lifetime+particle.Phase)%1);
+                float t=(float)((seconds/particle.Lifetime+particle.Phase)%1);
                 Color tint=ParticleColor(deep,particle.Phase<.37f?blue:teal,particle.Light);
                 PaintInfallTrail(g,line,glow,center,particle,t,tint,fade*(.77f+.23f*pull));
             }
@@ -209,9 +209,11 @@ sealed partial class Shelf
             previous=next;
         }
     }
-    void PaintIntakeSurge(Graphics g,PointF center,double bearing,float milliseconds) {
-        var seaGlass=ThemeColor(0x9ce9da,0x398a8c);
-        var twilight=ThemeColor(0x7192cd,0x37578e);
+    void PaintIntakeSurge(Graphics g,PointF center,double bearing,float milliseconds,Color? accent=null) {
+        var seaGlass=accent.HasValue?ParticleColor(accent.Value,Color.FromArgb(255,218,224),.28f):
+            ThemeColor(0x9ce9da,0x398a8c);
+        var twilight=accent.HasValue?ParticleColor(accent.Value,Color.FromArgb(54,24,48),.56f):
+            ThemeColor(0x7192cd,0x37578e);
         using(var line=RoundedTrailPen())
         using(var glow=RoundedTrailPen()) {
             foreach(var particle in intakeSurge) {

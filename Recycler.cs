@@ -221,8 +221,8 @@ sealed partial class Shelf
         var state=g.Save();
         var face=PanelFace(composition);
         g.SetClip(RectangleF.FromLTRB(face.Left,0,face.Right,face.Bottom),CombineMode.Intersect);
-        PaintNebula(g,center,fade,pull,animate);
-        if(animate) PaintDust(g,center,fade,pull);
+        PaintNebula(g,center,fade,pull,animate,dustSeconds);
+        if(animate) PaintDust(g,center,fade,pull,dustSeconds);
         if(consuming) PaintIntake(g,center,closing);
         g.Restore(state);
     }
