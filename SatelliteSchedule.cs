@@ -14,7 +14,7 @@ sealed partial class Shelf
     {
         public SatelliteTaskMode Mode { get; private set; }
         public SatelliteOutcome Outcome { get; private set; }
-        public string OutcomeLabel { get { return Outcome==SatelliteOutcome.Completion?"完成向":"时限向"; } }
+        public string OutcomeLabel { get { return Outcome==SatelliteOutcome.Completion?"完成提示":"超时警示"; } }
         public DateTimeOffset End { get; private set; }
         public bool Running { get { return End!=default(DateTimeOffset) && !finished; } }
         public bool Finished { get { return finished; } }
@@ -190,13 +190,12 @@ sealed partial class Shelf
 
     sealed class SatelliteScheduleEditor : Form
     {
-        const int LogicalWidth=306, ContentInset=3;
+        const int LogicalWidth=306, ContentInset=3, PanelCorner=13;
         const float DeadlineRow=14, DurationRow=36, ControlHeight=24;
         const float FieldX=176, FieldWidth=70, ConfirmX=253, ConfirmWidth=41;
         const float PresetX=117, PresetWidth=56, PresetPitch=61;
         static readonly int[] Minutes={30,90,120};
         readonly Shelf shelf;
-        readonly Color tone;
         readonly float scale;
         readonly Font ui,clock;
         readonly Label title=new Label(), hint=new Label(), outcomeLabel=new Label();
@@ -214,12 +213,13 @@ sealed partial class Shelf
         double from;
         bool open,error;
         SatelliteTaskMode mode;
+        SatelliteOutcome outcome;
         Color fieldColor;
         ScheduleShell shell;
 
-        public SatelliteScheduleEditor(Shelf shelf,Color tone,float scale,Action<int> selectTimer,
+        public SatelliteScheduleEditor(Shelf shelf,float scale,Action<int> selectTimer,
             Func<string,string> setDeadline,Action dismissed,Action toggleOutcome) {
-            this.shelf=shelf; this.tone=tone; this.scale=scale;
+            this.shelf=shelf; this.scale=scale;
             this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed; this.toggleOutcome=toggleOutcome;
             ui=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);
             clock=new Font("Consolas",14.5f*scale,FontStyle.Regular,GraphicsUnit.Pixel);
@@ -266,12 +266,23 @@ sealed partial class Shelf
         bool Deadline { get { return mode==SatelliteTaskMode.Deadline; } }
         TextBoxBase TimeField { get { return Deadline?(TextBoxBase)deadlineTime:time; } }
         float EditRow { get { return Deadline?DeadlineRow:DurationRow; } }
+        bool Completion { get { return outcome==SatelliteOutcome.Completion; } }
+        Color OutcomeInk {
+            get { return Completion?shelf.ThemeColor(0x9ceac0,0x166545):shelf.ThemeColor(0xffacbd,0xa02947); }
+        }
+        Color OutcomeLight {
+            get { return Completion?shelf.ThemeColor(0x58f7a8,0x15af6b):shelf.ThemeColor(0xff5378,0xe93762); }
+        }
         void OnFrameMouseUp(object sender,MouseEventArgs e) {
             if(open && e.Button==MouseButtons.Right) toggleOutcome();
         }
-        public void SetOutcome(string name) {
+        public void SetOutcome(SatelliteSchedule schedule) {
+            string name=schedule.OutcomeLabel;
+            if(outcomeLabel.Text==name) return;
+            outcome=schedule.Outcome;
             outcomeLabel.Text=name;
             outcomeLabel.AccessibleDescription=name;
+            if(Visible && open) ApplyTheme();
         }
         void DisplayHint(string failure) {
             error=failure!=null;
@@ -317,8 +328,8 @@ sealed partial class Shelf
             SetContentRegion();
             title.Text=deadline?"今日截止":"定时任务";
             title.Bounds=Row(31,deadline?6:7,82,24);
-            outcomeLabel.Bounds=deadline?Row(108,27,52,17):Row(108,EditRow,52,ControlHeight);
-            SetOutcome(schedule.OutcomeLabel);
+            outcomeLabel.Bounds=deadline?Row(104,27,59,17):Row(104,EditRow,59,ControlHeight);
+            SetOutcome(schedule);
             var edit=Row(FieldX,EditRow,FieldWidth,ControlHeight);
             time.Visible=!deadline; deadlineTime.Visible=deadline;
             var editor=TimeField;
@@ -349,7 +360,7 @@ sealed partial class Shelf
         }
         void SetContentRegion() {
             var rect=new RectangleF(0,0,ClientSize.Width,ClientSize.Height);
-            float radius=SatelliteLook.Corner(new RectangleF(0,0,rect.Width/scale,rect.Height/scale))*scale;
+            float radius=PanelCorner*scale;
             int inset=shell==null?0:Pixels(ContentInset);
             rect.Inflate(-inset,-inset);
             var previous=Region;
@@ -359,8 +370,7 @@ sealed partial class Shelf
         void Place(Point position) {
             if(Location!=position) Location=position;
             if(shell==null) return;
-            Color edge=Alpha(shelf.Muted,.29f);
-            if(shell.Present(Owner,position,ClientSize,BackColor,edge,(float)Opacity)) return;
+            if(shell.Present(Owner,position,ClientSize,BackColor,OutcomeLight,(float)Opacity)) return;
             shell.Dispose(); shell=null;
             SetContentRegion(); Invalidate();
         }
@@ -398,13 +408,13 @@ sealed partial class Shelf
             else HideEditor();
         }
         public void ApplyTheme() {
-            BackColor=shelf.ThemeColor(0x252a31,0xf2f6f8);
-            fieldColor=shelf.ThemeColor(0x2d333b,0xfcfdff);
+            BackColor=Completion?shelf.ThemeColor(0x21352b,0xecfdf4):shelf.ThemeColor(0x38252d,0xfff0f3);
+            fieldColor=Completion?shelf.ThemeColor(0x2a4035,0xf7fffa):shelf.ThemeColor(0x453039,0xfffafb);
             ForeColor=shelf.Ink; title.ForeColor=shelf.Ink;
             hint.ForeColor=error?shelf.ThemeColor(0xf1a8a2,0x9c3934):shelf.Muted;
             time.BackColor=deadlineTime.BackColor=fieldColor;
             time.ForeColor=deadlineTime.ForeColor=shelf.Ink;
-            Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
+            Color accent=OutcomeInk;
             outcomeLabel.ForeColor=accent;
             foreach(var button in presets) button.SetColors(shelf.Ink,accent);
             confirm.SetColors(shelf.Ink,accent);
@@ -420,10 +430,10 @@ sealed partial class Shelf
             var g=e.Graphics; SatelliteLook.Setup(g,scale);
             if(shell==null) {
                 var frame=new RectangleF(.5f/scale,.5f/scale,(Width-1)/scale,(Height-1)/scale);
-                using(var outline=Rounded(frame,SatelliteLook.Corner(frame)))
-                using(var edge=new Pen(Alpha(shelf.Muted,.29f),1/scale)) g.DrawPath(edge,outline);
+                using(var outline=Rounded(frame,PanelCorner))
+                using(var edge=new Pen(Alpha(OutcomeLight,.78f),1/scale)) g.DrawPath(edge,outline);
             }
-            Color accent=SatelliteLook.StatusInk(tone,shelf.daylight);
+            Color accent=OutcomeInk;
             using(var pen=new Pen(accent,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
                 if(Deadline) {
                     g.DrawLine(pen,15,12.5f,15,23.5f);
@@ -509,15 +519,18 @@ sealed partial class Shelf
                 g.Clear(Color.Transparent);
                 SatelliteLook.Setup(g,zoom);
                 var face=new RectangleF(pad/zoom,pad/zoom,body.Width/zoom,body.Height/zoom);
-                float radius=SatelliteLook.Corner(face);
-                using(var outline=Rounded(face,radius))
+                using(var outline=Rounded(face,PanelCorner))
                 using(var fill=new SolidBrush(Alpha(paper,opacity)))
-                using(var rim=new Pen(Alpha(edge,opacity*edge.A/255f),.8f)) {
+                using(var rim=new Pen(Alpha(edge,.78f*opacity),1/zoom)) {
                     using(var soft=new Pen(Color.FromArgb((int)(10*opacity),10,16,22),7))
                     using(var shade=new Pen(Color.FromArgb((int)(15*opacity),10,16,22),3.5f)) {
                         g.DrawPath(soft,outline); g.DrawPath(shade,outline);
                     }
                     g.FillPath(fill,outline);
+                    using(var halo=new Pen(Alpha(edge,.10f*opacity),5.6f))
+                    using(var bleed=new Pen(Alpha(edge,.15f*opacity),2.7f)) {
+                        g.DrawPath(halo,outline); g.DrawPath(bleed,outline);
+                    }
                     g.DrawPath(rim,outline);
                 }
                 g.ResetTransform();
@@ -527,7 +540,7 @@ sealed partial class Shelf
                 // The two opaque fills overlap by two pixels to cover differences in edge sampling.
                 int inset=(int)Math.Round(ContentInset*zoom)+2;
                 var cutout=new RectangleF(pad+inset,pad+inset,body.Width-2*inset,body.Height-2*inset);
-                using(var cut=Rounded(cutout,Math.Max(.5f,radius*zoom-inset)))
+                using(var cut=Rounded(cutout,Math.Max(.5f,PanelCorner*zoom-inset)))
                     g.FillPath(Brushes.Transparent,cut);
             }
             protected override void Dispose(bool disposing) {

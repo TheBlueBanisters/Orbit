@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -224,7 +225,7 @@ sealed partial class Shelf
     {
         readonly Shelf shelf;
         readonly string message;
-        const int ParkedFrameMs=33, ExpiryMotionMs=620, CompletionHoldMs=8000;
+        const int ParkedFrameMs=33, WarningFrameMs=15, ExpiryMotionMs=620, CompletionHoldMs=8000;
         readonly Timer frames=new Timer { Interval=ParkedFrameMs };
         readonly Timer openOnClick=new Timer { Interval=StarClickDelayMs };
         readonly Stopwatch orbit=new Stopwatch();
@@ -235,8 +236,9 @@ sealed partial class Shelf
         readonly Stopwatch expiryMotion=new Stopwatch(),completionHold=new Stopwatch(),outcomeHint=new Stopwatch();
         Rectangle expiryWork;
         Point displayedPosition;
-        bool cachedWarning;
-        float warningDaylight;
+        Bitmap warningArt;
+        bool cachedWarning, fineWarningTimer;
+        float warningDaylight, displayedShift;
         readonly SatelliteSchedule schedule;
         SatelliteScheduleEditor scheduleEditor;
         SatelliteCursor starCursor,warningCursor;
@@ -299,7 +301,7 @@ sealed partial class Shelf
         RectangleF DisplayedFace {
             get {
                 var box=FaceOnScreen;
-                box.Offset(displayedPosition.X-parkedBounds.X,displayedPosition.Y-parkedBounds.Y);
+                box.Offset(displayedPosition.X-parkedBounds.X+displayedShift,displayedPosition.Y-parkedBounds.Y);
                 return box;
             }
         }
@@ -375,7 +377,7 @@ sealed partial class Shelf
             if(layer.Available && SystemInformation.IsMenuAnimationEnabled) { orbit.Start(); frames.Start(); }
         }
         public bool PresentLanding(float orbitOpen) { return Present(parkedBounds.Location,orbitOpen); }
-        PointF Logical(Point p) { return new PointF(p.X/zoom,p.Y/zoom); }
+        PointF Logical(Point p) { return new PointF((p.X-displayedShift)/zoom,p.Y/zoom); }
         bool OverFace(Point p) { return SatelliteLook.Contains(face,Logical(p)); }
         bool OverCore(Point p,float radius) { return SatelliteLook.IsOnCore(face,Logical(p),radius); }
         bool OverAnchor(Point p) { return OverCore(p,SatelliteLook.CoreRadius*SatelliteLook.OrbitReach+3); }
@@ -478,7 +480,7 @@ sealed partial class Shelf
         void ToggleOutcome() {
             schedule.ToggleOutcome();
             if(schedule.Finished) StartResultMotion();
-            if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule.OutcomeLabel);
+            if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule);
             outcomeHint.Restart();
             UpdateTaskDisplay(DateTimeOffset.Now,true);
             SetStatusAccessibility();
@@ -491,9 +493,9 @@ sealed partial class Shelf
         void OpenScheduleEditor() {
             anchorHelp.Hide(this);
             if(scheduleEditor==null)
-                scheduleEditor=new SatelliteScheduleEditor(shelf,Tone,zoom,StartTimer,StartDeadline,
+                scheduleEditor=new SatelliteScheduleEditor(shelf,zoom,StartTimer,StartDeadline,
                     delegate { DismissScheduleEditor(true); },ToggleOutcome);
-            scheduleEditor.Open(this,schedule,DisplayedFace);
+            scheduleEditor.Open(this,schedule,FaceOnScreen);
         }
         void DismissScheduleEditor(bool animate) {
             if(scheduleEditor!=null) scheduleEditor.Dismiss(animate);
@@ -519,8 +521,6 @@ sealed partial class Shelf
             get { return expiryMotion.IsRunning?Fraction(expiryMotion.ElapsedMilliseconds/(float)ExpiryMotionMs):1; }
         }
         void AdvanceFrame() {
-            if(expiryMotion.IsRunning && ExpiryPhase>=1 && frames.Interval!=ParkedFrameMs)
-                frames.Interval=ParkedFrameMs;
             if(Completed) {
                 bool adjusting=pressed || openOnClick.Enabled || (scheduleEditor!=null && scheduleEditor.Visible);
                 if(adjusting) completionHold.Stop();
@@ -541,23 +541,31 @@ sealed partial class Shelf
                 frames.Interval=animate?ParkedFrameMs:125;
             } else if(Expired && animate) {
                 expiryWork=Screen.FromRectangle(parkedBounds).WorkingArea;
+                fineWarningTimer=timeBeginPeriod(1)==0;
                 expiryMotion.Restart();
-                frames.Interval=15;
+                frames.Interval=WarningFrameMs;
             } else return;
             if(!frames.Enabled) frames.Start();
         }
         void StopResultMotion() {
             expiryMotion.Reset(); completionHold.Reset();
             frames.Interval=ParkedFrameMs;
+            ReleaseWarningResources();
+        }
+        void ReleaseWarningResources() {
+            if(fineWarningTimer) { timeEndPeriod(1); fineWarningTimer=false; }
+            if(warningArt!=null) { warningArt.Dispose(); warningArt=null; }
             cachedWarning=false;
+        }
+        float WarningShift() {
+            float tail=1-ExpiryPhase;
+            double phase=expiryMotion.Elapsed.TotalSeconds*2.4*2*Math.PI;
+            return (float)Math.Sin(phase)*(2.35f+1.2f*tail*tail)*zoom;
         }
         Point DisplayPosition() {
             if(pressed) return displayedPosition;
-            if(!Expired || !expiryMotion.IsRunning) return parkedBounds.Location;
-            double seconds=expiryMotion.Elapsed.TotalSeconds;
-            float tail=1-ExpiryPhase;
-            double swing=Math.Sin(seconds*8*Math.PI)*(3.1+6.5*tail*tail);
-            int offset=(int)Math.Round(swing*zoom);
+            if(layer.Available || !Expired || !expiryMotion.IsRunning) return parkedBounds.Location;
+            int offset=(int)Math.Round(WarningShift());
             return PositionInside(new Point(parkedBounds.X+offset,parkedBounds.Y),expiryWork,parkedBounds.Size);
         }
         public void CheckSchedule(DateTimeOffset now) {
@@ -633,19 +641,44 @@ sealed partial class Shelf
                 displayedPosition=position;
                 Invalidate();
             } else if(!Present(position)) FallbackSurface();
-            if(Expired && scheduleEditor!=null && scheduleEditor.Visible) scheduleEditor.Follow(DisplayedFace);
         }
         bool Present(Point position,float orbitOpen=1) {
-            bool stableWarning=Expired && ExpiryPhase>=1 && TaskEase>=1 && !pressFeedback.Active && !ShowingOutcome;
-            if(!stableWarning || !cachedWarning || warningDaylight!=shelf.daylight) {
-                var g=layer.Graphics;
-                backdrop.Paint(g,shelf.daylight);
-                PaintReminderContents(g,orbitOpen);
-                cachedWarning=stableWarning;
-                warningDaylight=shelf.daylight;
-            }
+            if(Expired && expiryMotion.IsRunning) return PresentWarning(position);
+            var g=layer.Graphics;
+            backdrop.Paint(g,shelf.daylight);
+            PaintReminderContents(g,orbitOpen);
             if(!layer.Present(Handle,position)) return false;
             displayedPosition=position;
+            displayedShift=0;
+            return true;
+        }
+        bool PresentWarning(Point position) {
+            if(warningArt==null) warningArt=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+            bool repaint=!cachedWarning || warningDaylight!=shelf.daylight ||
+                ExpiryPhase<1 || TaskEase<1 || pressFeedback.Active || ShowingOutcome;
+            if(repaint) {
+                using(var art=Graphics.FromImage(warningArt)) {
+                    backdrop.Paint(art,shelf.daylight);
+                    PaintReminderContents(art);
+                }
+                cachedWarning=ExpiryPhase>=1 && TaskEase>=1 && !pressFeedback.Active && !ShowingOutcome;
+                warningDaylight=shelf.daylight;
+            }
+            // Keep the window and editor anchored. Translate the cached warning at fractional pixels.
+            float shift=pressed?displayedShift:WarningShift();
+            if(!repaint && shift==displayedShift && position==displayedPosition) return true;
+            var surface=layer.Graphics;
+            surface.ResetTransform();
+            surface.CompositingMode=CompositingMode.SourceCopy;
+            surface.Clear(Color.Transparent);
+            surface.PixelOffsetMode=PixelOffsetMode.Half;
+            surface.InterpolationMode=InterpolationMode.Bilinear;
+            surface.DrawImage(warningArt,new RectangleF(shift,0,warningArt.Width,warningArt.Height));
+            surface.CompositingMode=CompositingMode.SourceOver;
+            bool presented=position==displayedPosition?layer.Present(Handle,ClientRectangle):layer.Present(Handle,position);
+            if(!presented) return false;
+            displayedPosition=position;
+            displayedShift=shift;
             return true;
         }
         void FallbackSurface() {
@@ -653,6 +686,7 @@ sealed partial class Shelf
             SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
             Bounds=parkedBounds;
             displayedPosition=parkedBounds.Location;
+            displayedShift=0;
             UseRegion(); Invalidate();
             if(Completed || expiryMotion.IsRunning || TaskEase<1 || pressFeedback.Active) frames.Start();
         }
@@ -683,6 +717,7 @@ sealed partial class Shelf
         }
         protected override void Dispose(bool disposing) {
             if(disposing) {
+                ReleaseWarningResources();
                 openOnClick.Dispose(); frames.Dispose(); anchorHelp.Dispose();
                 if(scheduleEditor!=null) scheduleEditor.Dispose();
                 Cursor=Cursors.Default;

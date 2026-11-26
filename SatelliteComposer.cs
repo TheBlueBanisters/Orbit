@@ -235,7 +235,7 @@ sealed partial class Shelf
             schedule.ToggleOutcome();
             outcomeHint.Restart();
             AccessibleDescription=SatelliteLook.DraftStatusText+" · "+schedule.OutcomeLabel;
-            if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule.OutcomeLabel);
+            if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule);
             FlashStar();
         }
         void HandleRightClick(RectangleF bounds,Point location) {
@@ -244,7 +244,7 @@ sealed partial class Shelf
         }
         void OpenScheduleEditor() {
             if(scheduleEditor==null)
-                scheduleEditor=new SatelliteScheduleEditor(shelf,Tone,Zoom,SelectTimer,SelectDeadline,
+                scheduleEditor=new SatelliteScheduleEditor(shelf,Zoom,SelectTimer,SelectDeadline,
                     delegate { DismissScheduleEditor(true); },ToggleOutcome);
             scheduleEditor.Open(this,schedule,FaceOnScreen);
         }
