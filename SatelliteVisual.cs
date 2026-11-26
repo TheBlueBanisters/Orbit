@@ -218,10 +218,10 @@ sealed partial class Shelf
             else if(daylight>0) PaintRecyclerImage(g,CoreBed(tone,true),box,daylight);
             float gap=360*GapRatio;
             for(int i=0;i<RingLayers;i++) {
-                float r=Mix(12.5f,23.1f,i/(RingLayers-1f));
+                float r=Mix(15.6f,24f,i/(RingLayers-1f));
                 float initial=33+i*118;
                 float drift=(float)(motion.CoreAngle*(1+i*LayerSpeedDelta)%360)*(i%2==0?1:-1);
-                float thickness=(i==0?2.6f:2.15f)+.45f*daylight;
+                float thickness=(i==0?3.1f:2.7f)+.45f*daylight;
                 float start=initial+drift+gap/2;
                 float ringOpacity=i==RingLayers-1?Mix(.71f,.88f,daylight):Mix(.91f,.98f,daylight);
                 using(var ring=new Pen(Alpha(rings,ringOpacity),thickness) {
