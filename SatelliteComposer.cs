@@ -21,6 +21,7 @@ sealed partial class Shelf
         readonly SatelliteSchedule schedule=new SatelliteSchedule();
         readonly Stopwatch scheduleChange=new Stopwatch();
         readonly SatelliteOutcomeHint outcomeHint=new SatelliteOutcomeHint();
+        readonly SatelliteNucleusMorph nucleusMorph=new SatelliteNucleusMorph();
         SatelliteScheduleEditor scheduleEditor;
         string scheduleMark,previousScheduleMark;
         SatelliteCursor starCursor;
@@ -100,6 +101,7 @@ sealed partial class Shelf
             UpdateControlColors();
             frames.Tick+=delegate {
                 outcomeHint.Advance();
+                nucleusMorph.Advance();
                 UpdateFrameRate();
                 MoveStar();
                 UpdateControlColors();
@@ -143,7 +145,10 @@ sealed partial class Shelf
             previous.Dispose();
         }
         public SatelliteFrame Motion {
-            get { return pressFeedback.Apply(draftMotion.Read(orbit.Elapsed.TotalSeconds,orbit.IsRunning)); }
+            get {
+                return pressFeedback.Apply(draftMotion.Read(orbit.Elapsed.TotalSeconds,orbit.IsRunning))
+                    .WithNucleus(nucleusMorph.Current);
+            }
         }
         void UpdateControlColors() {
             float daylight=shelf.daylight;
@@ -239,11 +244,13 @@ sealed partial class Shelf
             return IsDragPoint(bounds,p)?StarPointer:OverScheduleStatus(bounds,p)?Cursors.Hand:Cursors.Default;
         }
         void UpdateFrameRate() {
-            int interval=dragging || input.Focused || outcomeHint.Moving?FocusedFrameMs:IdleFrameMs;
+            int interval=dragging || input.Focused || outcomeHint.Moving || nucleusMorph.Active?FocusedFrameMs:IdleFrameMs;
             if(frames.Interval!=interval) frames.Interval=interval;
         }
         string ScheduleDetail { get { return scheduleMark==null?null:"· "+scheduleMark; } }
-        bool HasTransientFeedback { get { return pressFeedback.Active || ScheduleEase<1 || outcomeHint.Active; } }
+        bool HasTransientFeedback {
+            get { return pressFeedback.Active || ScheduleEase<1 || outcomeHint.Active || nucleusMorph.Active; }
+        }
         float ScheduleEase {
             get { return scheduleChange.IsRunning?Smooth(Fraction(scheduleChange.ElapsedMilliseconds/160f)):1; }
         }
@@ -259,6 +266,7 @@ sealed partial class Shelf
         void ToggleOutcome() {
             if(submitting || dragging) return;
             schedule.ToggleOutcome();
+            nucleusMorph.ChangeTo(SatelliteNucleusShape.FromSchedule(schedule));
             outcomeHint.Show("· "+schedule.OutcomeLabel,ScheduleDetail);
             AccessibleDescription=SatelliteLook.DraftStatusText+" · "+schedule.OutcomeLabel;
             if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule);
@@ -296,6 +304,7 @@ sealed partial class Shelf
             return error;
         }
         void UpdateScheduleMark() {
+            nucleusMorph.ChangeTo(SatelliteNucleusShape.FromSchedule(schedule));
             string next=schedule.DraftLabel;
             if(next==scheduleMark) return;
             previousScheduleMark=scheduleMark;
@@ -304,6 +313,7 @@ sealed partial class Shelf
             else scheduleChange.Reset();
             AccessibleDescription=SatelliteLook.DraftStatusText+(next==null?"":" · "+next);
             paintedFeedback=true;
+            UpdateFrameRate();
             if(!frames.Enabled) frames.Start();
             RefreshAppearance();
         }
@@ -419,7 +429,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) {
-                outcomeHint.Dispose(); frames.Dispose(); hints.Dispose();
+                nucleusMorph.Dispose(); outcomeHint.Dispose(); frames.Dispose(); hints.Dispose();
                 if(scheduleEditor!=null && !scheduleEditor.IsDisposed) scheduleEditor.Dispose();
                 if(underlay!=null) underlay.Dispose();
                 if(starCursor!=null) starCursor.Dispose();

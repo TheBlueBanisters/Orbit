@@ -50,6 +50,11 @@ sealed partial class Shelf
             Color.FromArgb(92,67,138),Color.FromArgb(71,86,105)
         };
         static readonly Bitmap[,] CoreBeds=new Bitmap[2,Palette.Length];
+        const int NucleusSamples=48;
+        const float DotRadius=5f, CrossRadius=8.8f, SixPointRadius=8.4f;
+        static readonly PointF[] DotOutline=NucleusOutline(DotRadius,0,0);
+        static readonly PointF[] CrossOutline=NucleusOutline(CrossRadius,3.5f,4);
+        static readonly PointF[] SixPointOutline=NucleusOutline(SixPointRadius,SixPointRadius*.57735f,6);
         static readonly float[] ShadowWidths={11,8,5,2.4f};
         static readonly float[] ShadowOpacities={.024f,.034f,.057f,.075f};
         static readonly float[] RimGlowWidths={12,10,8,6,4,2.6f};
@@ -315,8 +320,8 @@ sealed partial class Shelf
                     StartCap=LineCap.Round,EndCap=LineCap.Round
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,start,360-gap);
             }
-            if(motion.Heartbeat>.005f) {
-                float pulse=motion.Heartbeat;
+            float pulse=motion.Heartbeat>.005f?motion.Heartbeat:0;
+            if(pulse>0) {
                 float radius=10+5.6f*pulse;
                 var glow=Tint(OrbitColor(tone),daylightCore,daylight*.38f);
                 using(var path=new GraphicsPath()) {
@@ -326,10 +331,10 @@ sealed partial class Shelf
                         SurroundColors=new[]{Alpha(glow,0)}
                     }) g.FillPath(falloff,path);
                 }
-                PaintNucleus(g,tone,daylight,5+1.45f*pulse,pulse);
             }
+            PaintNucleus(g,tone,daylight,motion.Nucleus,pulse);
         }
-        static void PaintNucleus(Graphics g,Color tone,float daylight,float radius,float pulse) {
+        static void PaintNucleus(Graphics g,Color tone,float daylight,SatelliteNucleusShape shape,float pulse) {
             var mark=DayCorePalette[PaletteIndex(tone)];
             var light=OrbitColor(tone);
             var nightTop=CoreDotColor(tone);
@@ -337,9 +342,44 @@ sealed partial class Shelf
             var bottom=Tint(Tint(tone,light,.53f),Tint(mark,light,.12f),daylight);
             top=Tint(top,Color.White,Mix(.49f,.39f,daylight)*pulse);
             bottom=Tint(bottom,Color.White,.17f*pulse);
-            var dot=new RectangleF(-radius,-radius,radius*2,radius*2);
-            using(var nucleus=new LinearGradientBrush(dot,top,bottom,LinearGradientMode.ForwardDiagonal))
-                g.FillEllipse(nucleus,dot);
+            float radius=DotRadius+(CrossRadius-DotRadius)*shape.Cross+(SixPointRadius-DotRadius)*shape.SixPoint;
+            var bounds=new RectangleF(-radius,-radius,radius*2,radius*2);
+            var state=pulse>0?g.Save():null;
+            if(state!=null) g.ScaleTransform(1+.29f*pulse,1+.29f*pulse);
+            using(var nucleus=new LinearGradientBrush(bounds,top,bottom,LinearGradientMode.ForwardDiagonal)) {
+                if(shape.IsDot) g.FillEllipse(nucleus,bounds);
+                else if(shape.Cross==1) g.FillPolygon(nucleus,CrossOutline);
+                else if(shape.SixPoint==1) g.FillPolygon(nucleus,SixPointOutline);
+                else {
+                    var contour=new PointF[NucleusSamples];
+                    float dot=1-shape.Cross-shape.SixPoint;
+                    for(int i=0;i<contour.Length;i++) {
+                        var a=DotOutline[i]; var b=CrossOutline[i]; var c=SixPointOutline[i];
+                        contour[i]=new PointF(a.X*dot+b.X*shape.Cross+c.X*shape.SixPoint,
+                            a.Y*dot+b.Y*shape.Cross+c.Y*shape.SixPoint);
+                    }
+                    g.FillPolygon(nucleus,contour);
+                }
+            }
+            if(state!=null) g.Restore(state);
+        }
+        static PointF[] NucleusOutline(float tip,float valley,int arms) {
+            var points=new PointF[NucleusSamples];
+            for(int i=0;i<points.Length;i++) {
+                double angle=i*2*Math.PI/points.Length;
+                double radius=tip;
+                if(arms>0) {
+                    int segment=i*2*arms;
+                    double step=Math.PI/arms;
+                    double offset=(segment%points.Length)*step/points.Length;
+                    bool fromTip=(segment/points.Length)%2==0;
+                    float a=fromTip?tip:valley,b=fromTip?valley:tip;
+                    // Sample the edge at the same angles for the dot and both stars.
+                    radius=a*b*Math.Sin(step)/(b*Math.Sin(step-offset)+a*Math.Sin(offset));
+                }
+                points[i]=new PointF((float)(radius*Math.Sin(angle)),(float)(-radius*Math.Cos(angle)));
+            }
+            return points;
         }
         static Bitmap CoreBed(Color tone,bool day) {
             int theme=day?1:0;
@@ -368,7 +408,6 @@ sealed partial class Shelf
                             CenterColor=Alpha(light,.46f),SurroundColors=new[]{Alpha(light,0)}
                         }) g.FillPath(lightFalloff,path);
                     }
-                PaintNucleus(g,tone,day?1:0,5,0);
             }
             return result;
         }
@@ -551,16 +590,68 @@ sealed partial class Shelf
         public void Dispose() { Reset(); }
     }
 
+    struct SatelliteNucleusShape
+    {
+        public readonly float Cross,SixPoint;
+        SatelliteNucleusShape(float cross,float sixPoint) { Cross=cross; SixPoint=sixPoint; }
+        public bool IsDot { get { return Cross==0 && SixPoint==0; } }
+        public static SatelliteNucleusShape FromSchedule(SatelliteSchedule schedule) {
+            if(schedule.Mode==SatelliteTaskMode.Reminder) return default(SatelliteNucleusShape);
+            return schedule.Outcome==SatelliteOutcome.Completion
+                ? new SatelliteNucleusShape(1,0):new SatelliteNucleusShape(0,1);
+        }
+        public SatelliteNucleusShape BlendTo(SatelliteNucleusShape next,float t) {
+            return new SatelliteNucleusShape(Mix(Cross,next.Cross,t),Mix(SixPoint,next.SixPoint,t));
+        }
+    }
+
+    sealed class SatelliteNucleusMorph : IDisposable
+    {
+        public const int DurationMs=240;
+        readonly Stopwatch clock=new Stopwatch();
+        SatelliteNucleusShape from,target;
+        bool fineTimer;
+        public bool Active { get { return clock.IsRunning; } }
+        public SatelliteNucleusShape Current {
+            get {
+                if(!Active) return target;
+                float t=Smooth(Fraction(clock.ElapsedMilliseconds/(float)DurationMs));
+                return from.BlendTo(target,t);
+            }
+        }
+        public void ChangeTo(SatelliteNucleusShape next) {
+            if(target.Cross==next.Cross && target.SixPoint==next.SixPoint) return;
+            from=Current;
+            target=next;
+            if(!SystemInformation.IsMenuAnimationEnabled) { Settle(); return; }
+            if(!fineTimer) fineTimer=timeBeginPeriod(1)==0;
+            clock.Restart();
+        }
+        public void Advance() {
+            if(Active && clock.ElapsedMilliseconds>=DurationMs) Settle();
+        }
+        void Settle() {
+            clock.Reset();
+            if(fineTimer) { timeEndPeriod(1); fineTimer=false; }
+        }
+        public void Dispose() { Settle(); }
+    }
+
     struct SatelliteFrame
     {
         public readonly double Seconds,CoreAngle;
         public readonly float Waiting,Heartbeat;
+        public readonly SatelliteNucleusShape Nucleus;
 
-        public SatelliteFrame(double seconds,double coreAngle,float waiting,float heartbeat) {
-            Seconds=seconds; CoreAngle=coreAngle; Waiting=waiting; Heartbeat=heartbeat;
+        public SatelliteFrame(double seconds,double coreAngle,float waiting,float heartbeat,
+            SatelliteNucleusShape nucleus=default(SatelliteNucleusShape)) {
+            Seconds=seconds; CoreAngle=coreAngle; Waiting=waiting; Heartbeat=heartbeat; Nucleus=nucleus;
+        }
+        public SatelliteFrame WithNucleus(SatelliteNucleusShape shape) {
+            return new SatelliteFrame(Seconds,CoreAngle,Waiting,Heartbeat,shape);
         }
         public SatelliteFrame Fade(float opacity) {
-            return new SatelliteFrame(Seconds,CoreAngle,Waiting*opacity,Heartbeat*opacity);
+            return new SatelliteFrame(Seconds,CoreAngle,Waiting*opacity,Heartbeat*opacity,Nucleus);
         }
     }
 
@@ -582,7 +673,7 @@ sealed partial class Shelf
             float t=Progress;
             if(t>=1) return motion;
             float light=animate?.96f*(1-Smooth(t)):.75f;
-            return new SatelliteFrame(motion.Seconds,motion.CoreAngle,motion.Waiting,Math.Max(light,motion.Heartbeat));
+            return new SatelliteFrame(motion.Seconds,motion.CoreAngle,motion.Waiting,Math.Max(light,motion.Heartbeat),motion.Nucleus);
         }
     }
 

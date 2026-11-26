@@ -260,11 +260,13 @@ sealed partial class Shelf
         SatelliteBackdrop backdrop;
         Font titleFont;
         readonly SatelliteFrame startingMotion;
+        readonly SatelliteNucleusShape nucleus;
         public Color Tone { get; private set; }
         public Rectangle ParkedBounds { get { return parkedBounds; } }
 
         public Satellite(Shelf shelf,string message,SatelliteFrame startingMotion,Color tone,SatelliteSchedule schedule,DateTimeOffset now) {
             this.shelf=shelf; this.message=message; this.startingMotion=startingMotion; this.schedule=schedule;
+            nucleus=SatelliteNucleusShape.FromSchedule(schedule);
             Tone=tone;
             status=schedule.Status(now);
             if(schedule.Running) {
@@ -303,9 +305,17 @@ sealed partial class Shelf
             get {
                 double elapsed=orbit.Elapsed.TotalSeconds;
                 float fade=1-Smooth(Fraction((float)elapsed/.22f));
+                float heartbeat=startingMotion.Heartbeat*fade;
+                var shape=nucleus;
+                if(orbit.IsRunning && elapsed<.30 && !nucleus.IsDot) {
+                    float ms=(float)(elapsed*1000);
+                    shape=startingMotion.Nucleus.BlendTo(nucleus,Smooth(Fraction(ms/SatelliteNucleusMorph.DurationMs)));
+                    float accent=Smooth(Fraction(ms/76))*(1-Smooth(Fraction((ms-76)/224)));
+                    heartbeat=Math.Max(heartbeat,.52f*accent);
+                }
                 return pressFeedback.Apply(new SatelliteFrame(startingMotion.Seconds+elapsed,
                     startingMotion.CoreAngle+elapsed*SatelliteLook.RotationSpeed,
-                    startingMotion.Waiting*fade,startingMotion.Heartbeat*fade));
+                    startingMotion.Waiting*fade,heartbeat,shape));
             }
         }
         public void Place(Rectangle work,float scale,Point center,SatelliteComposer source) {
