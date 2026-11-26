@@ -14,16 +14,50 @@ sealed partial class Shelf
         public SatelliteTaskMode Mode { get; private set; }
         public DateTimeOffset End { get; private set; }
         public bool Running { get { return End!=default(DateTimeOffset) && !finished; } }
-        DateTimeOffset start;
+        DateTimeOffset start,deadline;
+        int minutes;
         bool finished;
+
+        public string DraftLabel {
+            get {
+                if(Mode==SatelliteTaskMode.Timer) return minutes>0?minutes+" 分钟":"定时";
+                if(Mode==SatelliteTaskMode.Deadline)
+                    return deadline==default(DateTimeOffset)?"今日截止":"截止 "+deadline.ToString("HH:mm",CultureInfo.InvariantCulture);
+                return null;
+            }
+        }
 
         public void Next() {
             Mode=(SatelliteTaskMode)(((int)Mode+1)%3);
-            End=default(DateTimeOffset);
+            End=deadline=default(DateTimeOffset);
+            minutes=0;
             finished=false;
         }
-        public void Start(DateTimeOffset now,DateTimeOffset end) {
+        public void ChooseTimer(int duration) {
+            Mode=SatelliteTaskMode.Timer;
+            minutes=duration;
+        }
+        public string ChooseDeadline(string text,DateTimeOffset now,TimeZoneInfo zone) {
+            DateTimeOffset selected;
+            string error=ValidateDeadline(text,now,zone,out selected);
+            if(error==null) { Mode=SatelliteTaskMode.Deadline; deadline=selected; }
+            return error;
+        }
+        public bool DeadlinePassed(DateTimeOffset now) {
+            return Mode==SatelliteTaskMode.Deadline && deadline!=default(DateTimeOffset) &&
+                (deadline<=now || deadline.Date!=now.Date);
+        }
+        public void Begin(DateTimeOffset now) {
+            if(Mode==SatelliteTaskMode.Timer && minutes>0) Start(now,now.AddMinutes(minutes));
+            else if(Mode==SatelliteTaskMode.Deadline && deadline!=default(DateTimeOffset) && !DeadlinePassed(now))
+                Start(now,deadline);
+        }
+        void Start(DateTimeOffset now,DateTimeOffset end) {
             start=now; End=end; finished=false;
+        }
+        public string DeadlineEntry(DateTimeOffset now) {
+            return Mode==SatelliteTaskMode.Deadline && deadline!=default(DateTimeOffset) && !DeadlinePassed(now)
+                ? deadline.ToString("HH:mm",CultureInfo.InvariantCulture):SuggestedDeadline(now);
         }
         public bool Complete(DateTimeOffset now) {
             if(!Running || now<End) return false;
@@ -191,11 +225,14 @@ sealed partial class Shelf
         void SubmitDeadline() {
             if(!open || mode!=SatelliteTaskMode.Deadline) return;
             string failure=setDeadline(time.Text);
-            if(failure!=null) {
-                DisplayHint(failure); time.Focus();
-            }
+            if(failure!=null) ShowError(failure);
         }
-        public void Open(Form owner,SatelliteTaskMode next,RectangleF anchor,string selected) {
+        public void ShowError(string failure) {
+            DisplayHint(failure); time.Focus();
+        }
+        public void Open(Form owner,SatelliteSchedule schedule,RectangleF anchor) {
+            var next=schedule.Mode==SatelliteTaskMode.Reminder?SatelliteTaskMode.Timer:schedule.Mode;
+            string selected=next==SatelliteTaskMode.Deadline?schedule.DeadlineEntry(DateTimeOffset.Now):null;
             bool wasOpen=Visible;
             bool deadline=next==SatelliteTaskMode.Deadline;
             open=true; mode=next;

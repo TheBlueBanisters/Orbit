@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -394,6 +395,28 @@ sealed partial class Shelf
         }
         public SatelliteFrame Fade(float opacity) {
             return new SatelliteFrame(Seconds,CoreAngle,Waiting*opacity,Heartbeat*opacity);
+        }
+    }
+
+    sealed class SatellitePressFeedback
+    {
+        const int DurationMs=230;
+        long startedAt;
+        bool animate;
+
+        float Progress {
+            get { return startedAt==0?1:Fraction((Stopwatch.GetTimestamp()-startedAt)*(1000f/Stopwatch.Frequency)/DurationMs); }
+        }
+        public bool Active { get { return Progress<1; } }
+        public void Trigger(bool animate) {
+            this.animate=animate;
+            startedAt=Stopwatch.GetTimestamp();
+        }
+        public SatelliteFrame Apply(SatelliteFrame motion) {
+            float t=Progress;
+            if(t>=1) return motion;
+            float light=animate?.96f*(1-Smooth(t)):.75f;
+            return new SatelliteFrame(motion.Seconds,motion.CoreAngle,motion.Waiting,Math.Max(light,motion.Heartbeat));
         }
     }
 
