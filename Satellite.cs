@@ -253,7 +253,7 @@ sealed partial class Shelf
         Point down,windowStart;
         bool pressed,targetPressed,moved,anchorHover,recalling;
         bool landing;
-        float zoom=1,textHeight;
+        float zoom=1,textHeight,taskTypeWidth;
         RectangleF face;
         Rectangle parkedBounds;
         CapsuleLayer layer;
@@ -310,8 +310,6 @@ sealed partial class Shelf
                 if(orbit.IsRunning && elapsed<.30 && !nucleus.IsDot) {
                     float ms=(float)(elapsed*1000);
                     shape=startingMotion.Nucleus.BlendTo(nucleus,Smooth(Fraction(ms/SatelliteNucleusMorph.DurationMs)));
-                    float accent=Smooth(Fraction(ms/76))*(1-Smooth(Fraction((ms-76)/224)));
-                    heartbeat=Math.Max(heartbeat,.52f*accent);
                 }
                 return pressFeedback.Apply(new SatelliteFrame(startingMotion.Seconds+elapsed,
                     startingMotion.CoreAngle+elapsed*SatelliteLook.RotationSpeed,
@@ -324,7 +322,13 @@ sealed partial class Shelf
             using(var measure=Graphics.FromHwnd(IntPtr.Zero))
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
             using(var normal=SatelliteLook.MakeTitleFont(SatelliteLook.TitleSize)) {
-                float natural=measure.MeasureString(message,normal).Width+SatelliteLook.TextStart+SatelliteLook.Padding;
+                float textWidth=measure.MeasureString(message,normal).Width;
+                if(schedule.Mode!=SatelliteTaskMode.Reminder) {
+                    taskTypeWidth=SatelliteLook.MeasureStatus(measure,schedule.OutcomeLabel,true);
+                    float statusWidth=SatelliteLook.MeasureStatus(measure,"· "+status);
+                    textWidth=Math.Max(textWidth,taskTypeWidth+statusWidth+4);
+                }
+                float natural=textWidth+SatelliteLook.TextStart+SatelliteLook.Padding;
                 width=Math.Min(SatelliteLook.Width,Math.Max(194,(float)Math.Ceiling(natural)));
                 float available=SatelliteLook.TextWidth(width);
                 titleFont=SatelliteLook.MakeTitleFont(SatelliteLook.FitTitleSize(measure,message,available,1));
@@ -589,16 +593,23 @@ sealed partial class Shelf
             SatelliteLook.PaintTitle(g,bounds,message,titleFont,textHeight,opacity,shelf.daylight);
             if(SatelliteLook.TextWidth(bounds.Width)<=8) return;
             var point=SatelliteLook.StatusPosition(bounds,textHeight);
+            float available=bounds.Right-SatelliteLook.Padding-point.X;
+            if(taskTypeWidth>0) {
+                SatelliteLook.PaintStatus(g,point,schedule.OutcomeLabel,Tone,opacity,shelf.daylight,Expired,true,available);
+                point.X+=taskTypeWidth;
+                available-=taskTypeWidth;
+            }
+            string prefix=taskTypeWidth>0?"· ":"";
             float t=recalling?1:TaskEase;
             float incoming=1;
             if(previousStatus!=null && t<1) {
                 float outgoing=Fraction(t/.58f);
-                SatelliteLook.PaintStatus(g,new PointF(point.X,point.Y-3*outgoing),previousStatus,Tone,
-                    opacity*(1-outgoing),shelf.daylight);
+                SatelliteLook.PaintStatus(g,new PointF(point.X,point.Y-3*outgoing),prefix+previousStatus,Tone,
+                    opacity*(1-outgoing),shelf.daylight,false,false,available);
                 incoming=Fraction((t-.35f)/.65f);
                 point.Y+=3*(1-incoming);
             }
-            SatelliteLook.PaintStatus(g,point,status,Tone,opacity*incoming,shelf.daylight,Expired);
+            SatelliteLook.PaintStatus(g,point,prefix+status,Tone,opacity*incoming,shelf.daylight,Expired,false,available);
         }
         public void RefreshAppearance() {
             if(scheduleEditor!=null && scheduleEditor.Visible) scheduleEditor.ApplyTheme();
@@ -669,9 +680,7 @@ sealed partial class Shelf
                 SatelliteLook.PaintWarningShell(g,face,shelf.daylight,1,flash);
                 SatelliteLook.PaintWarningMark(g,core,1,shelf.daylight,1,flash);
             } else if(Completed) {
-                float glow=SystemInformation.IsMenuAnimationEnabled
-                    ? .48f+.28f*(float)Math.Sin(completionHold.Elapsed.TotalSeconds*2.8):.46f;
-                SatelliteLook.PaintResultStar(g,core,1,Tone,shelf.daylight,1,glow);
+                SatelliteLook.PaintResultStar(g,core,1,Tone,shelf.daylight,1,.51f,motion.Seconds);
             } else {
                 SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
                 float reveal=Mix(rimFrom,rimTo,TaskEase);

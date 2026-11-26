@@ -207,7 +207,7 @@ sealed partial class Shelf
         static readonly int[] Minutes={30,90,120};
         readonly Shelf shelf;
         readonly float scale;
-        readonly Font ui,heading,clock;
+        readonly Font ui,heading,outcomeFont,clock;
         readonly Label title=new Label(), hint=new Label(), outcomeLabel=new Label();
         readonly TextBox time=new TextBox();
         readonly DeadlineInput deadlineTime=new DeadlineInput();
@@ -232,7 +232,8 @@ sealed partial class Shelf
             this.shelf=shelf; this.scale=scale;
             this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed; this.toggleOutcome=toggleOutcome;
             ui=SatelliteLook.MakeStatusFont(12*scale);
-            heading=SatelliteLook.MakeTitleFont(13*scale);
+            heading=SatelliteLook.MakeTitleFont(13*scale,FontStyle.Bold);
+            outcomeFont=SatelliteLook.MakeStatusFont(12*scale,FontStyle.Bold);
             clock=SatelliteLook.MakeClockFont(14.25f*scale);
             Text="Orbit 卫星任务";
             FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual; TopMost=true;
@@ -240,7 +241,7 @@ sealed partial class Shelf
             Font=ui;
             title.Font=heading; title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
             hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
-            outcomeLabel.TextAlign=ContentAlignment.MiddleRight; outcomeLabel.TabStop=false;
+            outcomeLabel.Font=outcomeFont; outcomeLabel.TextAlign=ContentAlignment.MiddleRight; outcomeLabel.TabStop=false;
             outcomeLabel.AccessibleName=toggleOutcome==null?"到期方式":"到期方式，右键切换";
             time.TextAlign=HorizontalAlignment.Center;
             time.AccessibleName="自定义时长，分钟数或小时冒号分钟";
@@ -504,7 +505,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) {
-                frames.Dispose(); ui.Dispose(); heading.Dispose(); clock.Dispose();
+                frames.Dispose(); ui.Dispose(); heading.Dispose(); outcomeFont.Dispose(); clock.Dispose();
                 if(shell!=null && !shell.IsDisposed) shell.Dispose();
             }
         }

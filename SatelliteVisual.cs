@@ -24,6 +24,10 @@ sealed partial class Shelf
         static readonly string StatusFamily=ChooseFamily("Noto Sans SC","Microsoft YaHei UI");
         static readonly string ClockFamily=ChooseFamily("Cascadia Mono","Consolas");
         static readonly Font StatusFont=MakeStatusFont(14);
+        static readonly Font TaskTypeFont=MakeStatusFont(14,FontStyle.Bold);
+        static readonly StringFormat SingleLineStatus=new StringFormat {
+            FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter
+        };
         public static readonly Color WarningTone=Color.FromArgb(242,73,96);
         public static readonly Color[] Palette={
             Color.FromArgb(0x8a,0xbb,0xa6),Color.FromArgb(0x9e,0xcb,0xe5),
@@ -90,11 +94,11 @@ sealed partial class Shelf
             return enabled?Tint(tone,DayStatusPalette[PaletteIndex(tone)],daylight):
                 Tint(Color.FromArgb(60,73,84),Color.FromArgb(204,218,227),daylight);
         }
-        public static Font MakeTitleFont(float size) {
-            return new Font(TitleFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        public static Font MakeTitleFont(float size,FontStyle style=FontStyle.Regular) {
+            return new Font(TitleFamily,size,style,GraphicsUnit.Pixel);
         }
-        public static Font MakeStatusFont(float size) {
-            return new Font(StatusFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        public static Font MakeStatusFont(float size,FontStyle style=FontStyle.Regular) {
+            return new Font(StatusFamily,size,style,GraphicsUnit.Pixel);
         }
         public static Font MakeClockFont(float size) {
             return new Font(ClockFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
@@ -213,7 +217,8 @@ sealed partial class Shelf
             }
             g.Restore(state);
         }
-        public static void PaintResultStar(Graphics g,PointF center,float scale,Color tone,float daylight,float opacity,float glow) {
+        public static void PaintResultStar(Graphics g,PointF center,float scale,Color tone,float daylight,float opacity,float glow,
+            double particleSeconds=0) {
             if(opacity<.005f || scale<=0) return;
             var state=g.Save();
             g.TranslateTransform(center.X,center.Y);
@@ -230,6 +235,7 @@ sealed partial class Shelf
                     SurroundColors=new[]{Alpha(tint,0)}
                 }) g.FillPath(wash,mist);
             }
+            PaintNucleusParticles(g,tone,daylight,particleSeconds,opacity,13,28);
             using(var star=new GraphicsPath()) {
                 star.AddBezier(0,-17,2.1f,-6,4.6f,-2.5f,14.5f,0);
                 star.AddBezier(14.5f,0,4.6f,2.5f,2.1f,6,0,17);
@@ -320,8 +326,9 @@ sealed partial class Shelf
                     StartCap=LineCap.Round,EndCap=LineCap.Round
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,start,360-gap);
             }
-            float pulse=motion.Heartbeat>.005f?motion.Heartbeat:0;
-            if(pulse>0) {
+            float starAmount=motion.Nucleus.Cross+motion.Nucleus.SixPoint;
+            float pulse=motion.Heartbeat*(1-starAmount);
+            if(pulse>.005f) {
                 float radius=10+5.6f*pulse;
                 var glow=Tint(OrbitColor(tone),daylightCore,daylight*.38f);
                 using(var path=new GraphicsPath()) {
@@ -332,7 +339,35 @@ sealed partial class Shelf
                     }) g.FillPath(falloff,path);
                 }
             }
+            PaintNucleusParticles(g,tone,daylight,motion.Seconds,starAmount,7.8f,21);
             PaintNucleus(g,tone,daylight,motion.Nucleus,pulse);
+        }
+        static void PaintNucleusParticles(Graphics g,Color tone,float daylight,double seconds,float strength,
+            float startRadius,float endRadius) {
+            if(strength<.01f || seconds<=0 || !SystemInformation.IsMenuAnimationEnabled) return;
+            const double GoldenAngle=2.3999632297;
+            var tint=Tint(Tint(OrbitColor(tone),Color.White,.32f),StatusInk(tone,1),daylight*.83f);
+            using(var spark=new SolidBrush(Color.Transparent))
+            using(var trail=new Pen(Color.Transparent,.65f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+                for(int i=0;i<8;i++) {
+                    double time=seconds*(.67+.085*(i%5))+.43*i;
+                    double lifetime=Math.Floor(time);
+                    float t=(float)(time-lifetime);
+                    float fade=Smooth(Fraction(t/.22f))*(1-Smooth(Fraction((t-.48f)/.52f)));
+                    if(fade<.02f) continue;
+                    double angle=i*GoldenAngle+lifetime*.86+.15*t;
+                    float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
+                    float distance=Mix(startRadius,endRadius,t*(1.35f-.35f*t))-(i%3)*1.35f*t;
+                    float x=dx*distance,y=dy*distance;
+                    float diameter=Mix(i%3==0?1.9f:1.45f,.85f,t);
+                    float alpha=fade*strength*(i%3==0?.86f:.64f);
+                    float length=(i%3==0?3.6f:2.1f)*Smooth(Fraction(t/.34f))*(1-.45f*t);
+                    trail.Color=Alpha(tint,.44f*alpha);
+                    g.DrawLine(trail,x-dx*length,y-dy*length,x,y);
+                    spark.Color=Alpha(tint,alpha);
+                    g.FillEllipse(spark,x-diameter/2,y-diameter/2,diameter,diameter);
+                }
+            }
         }
         static void PaintNucleus(Graphics g,Color tone,float daylight,SatelliteNucleusShape shape,float pulse) {
             var mark=DayCorePalette[PaletteIndex(tone)];
@@ -503,16 +538,24 @@ sealed partial class Shelf
         public static PointF StatusPosition(RectangleF face,float textHeight) {
             return new PointF(face.Left+TextStart+1,TopOfText(face,textHeight)+textHeight+LineGap);
         }
-        public static void PaintStatus(Graphics g,PointF position,string status,Color tone,float opacity,float daylight,bool warning=false) {
-            if(opacity<=0 || string.IsNullOrEmpty(status)) return;
-            using(var brush=new SolidBrush(Alpha(warning?WarningInk(daylight):StatusInk(tone,daylight),opacity)))
-                g.DrawString(status,StatusFont,brush,position);
+        public static float MeasureStatus(Graphics g,string text,bool bold=false) {
+            return g.MeasureString(text,bold?TaskTypeFont:StatusFont).Width;
+        }
+        public static void PaintStatus(Graphics g,PointF position,string status,Color tone,float opacity,float daylight,
+            bool warning=false,bool bold=false,float width=float.PositiveInfinity) {
+            if(opacity<=0 || width<=0 || string.IsNullOrEmpty(status)) return;
+            var font=bold?TaskTypeFont:StatusFont;
+            using(var brush=new SolidBrush(Alpha(warning?WarningInk(daylight):StatusInk(tone,daylight),opacity))) {
+                if(float.IsPositiveInfinity(width)) g.DrawString(status,font,brush,position);
+                else g.DrawString(status,font,brush,
+                    new RectangleF(position.X,position.Y,width,StatusLineHeight+4),SingleLineStatus);
+            }
         }
         public static void PaintStatusSweep(Graphics g,PointF position,float available,string previous,string next,
             Color tone,float opacity,float daylight,bool warning,float progress) {
             if(opacity<=0 || available<=0) return;
-            float width=g.MeasureString(next,StatusFont).Width;
-            if(!string.IsNullOrEmpty(previous)) width=Math.Max(width,g.MeasureString(previous,StatusFont).Width);
+            float width=MeasureStatus(g,next,true);
+            if(!string.IsNullOrEmpty(previous)) width=Math.Max(width,MeasureStatus(g,previous,true));
             width=Math.Min(width,available);
             const float feather=8, margin=2*feather+1;
             float span=width+2*margin;
@@ -530,11 +573,11 @@ sealed partial class Shelf
                 if(!string.IsNullOrEmpty(previous)) {
                     stops.Colors=new[]{clear,clear,Alpha(ink,.18f*opacity),solid,solid};
                     brush.InterpolationColors=stops;
-                    g.DrawString(previous,StatusFont,brush,position);
+                    g.DrawString(previous,TaskTypeFont,brush,position);
                 }
                 stops.Colors=new[]{solid,solid,glint,clear,clear};
                 brush.InterpolationColors=stops;
-                g.DrawString(next,StatusFont,brush,position);
+                g.DrawString(next,TaskTypeFont,brush,position);
             }
             g.Restore(state);
         }
@@ -573,8 +616,8 @@ sealed partial class Shelf
                     daylight,warning,Fraction(elapsed/(float)SweepMs));
             } else {
                 float fade=animate?Smooth(Fraction((elapsed-HoldUntil)/(float)(TotalMs-HoldUntil))):0;
-                SatelliteLook.PaintStatus(g,position,caption,tone,opacity*(1-fade),daylight,warning);
-                SatelliteLook.PaintStatus(g,position,resting,tone,opacity*fade,daylight,warning);
+                SatelliteLook.PaintStatus(g,position,caption,tone,opacity*(1-fade),daylight,warning,true,available);
+                SatelliteLook.PaintStatus(g,position,resting,tone,opacity*fade,daylight,warning,true,available);
             }
             return true;
         }
@@ -647,8 +690,8 @@ sealed partial class Shelf
             SatelliteNucleusShape nucleus=default(SatelliteNucleusShape)) {
             Seconds=seconds; CoreAngle=coreAngle; Waiting=waiting; Heartbeat=heartbeat; Nucleus=nucleus;
         }
-        public SatelliteFrame WithNucleus(SatelliteNucleusShape shape) {
-            return new SatelliteFrame(Seconds,CoreAngle,Waiting,Heartbeat,shape);
+        public SatelliteFrame WithNucleus(SatelliteNucleusShape shape,bool pulse) {
+            return new SatelliteFrame(Seconds,CoreAngle,Waiting,pulse?Heartbeat:0,shape);
         }
         public SatelliteFrame Fade(float opacity) {
             return new SatelliteFrame(Seconds,CoreAngle,Waiting*opacity,Heartbeat*opacity,Nucleus);

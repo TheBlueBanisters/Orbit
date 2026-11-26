@@ -147,7 +147,7 @@ sealed partial class Shelf
         public SatelliteFrame Motion {
             get {
                 return pressFeedback.Apply(draftMotion.Read(orbit.Elapsed.TotalSeconds,orbit.IsRunning))
-                    .WithNucleus(nucleusMorph.Current);
+                    .WithNucleus(nucleusMorph.Current,schedule.Mode==SatelliteTaskMode.Reminder);
             }
         }
         void UpdateControlColors() {
@@ -417,9 +417,11 @@ sealed partial class Shelf
             if(!outcomeHint.Paint(g,detail,available,ScheduleDetail,Tone,opacity,daylight)) {
                 float ease=ScheduleEase;
                 if(previousScheduleMark!=null && ease<.55f)
-                    SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,opacity*(1-ease/.55f),daylight);
+                    SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,
+                        opacity*(1-ease/.55f),daylight,false,true,available);
                 if(scheduleMark!=null)
-                    SatelliteLook.PaintStatus(g,detail,ScheduleDetail,Tone,opacity*Fraction((ease-.35f)/.65f),daylight);
+                    SatelliteLook.PaintStatus(g,detail,ScheduleDetail,Tone,
+                        opacity*Fraction((ease-.35f)/.65f),daylight,false,true,available);
             }
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
