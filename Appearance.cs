@@ -192,6 +192,14 @@ sealed partial class Shelf
     }
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
+        if(m.Msg==0x0021 && ((m.LParam.ToInt64()>>16)&0xffff)==0x0201 && !NotebookActive && !drawerOpen) {
+            var position=PointToClient(System.Windows.Forms.Cursor.Position);
+            if(ClientRectangle.Contains(position) && SatelliteHit(Logical(position))) {
+                // Keep Explorer from taking focus before the satellite's editor is ready.
+                m.Result=new IntPtr(3); // MA_NOACTIVATE
+                return;
+            }
+        }
         if(m.Msg==0x8029) { SetDrawer(false); return; }
         if(m.Msg==HotKeyMessage && m.WParam.ToInt32()==ResizeEscapeId) {
             if(resizeEscapeRegistered) FinishResize(false);

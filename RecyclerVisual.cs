@@ -221,7 +221,7 @@ sealed partial class Shelf
                 if(t<=0 || t>=1) continue;
                 var flow=particle;
                 flow.Angle+=(float)bearing;
-                var tint=ParticleColor(twilight,seaGlass,particle.Light*particle.Phase+.25f);
+                var tint=ParticleColor(twilight,seaGlass,Fraction(particle.Light*particle.Phase+.25f));
                 PaintInfallTrail(g,line,glow,center,flow,t,tint,1.17f);
             }
         }

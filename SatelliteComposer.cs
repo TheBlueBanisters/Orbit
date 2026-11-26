@@ -11,6 +11,7 @@ sealed partial class Shelf
     sealed class SatelliteComposer : Form
     {
         const int FocusedFrameMs=15, IdleFrameMs=33;
+        const string WindowTitle="创建游离卫星";
         readonly Shelf shelf;
         readonly ReminderInput input;
         readonly ConfirmButton confirm;
@@ -32,6 +33,7 @@ sealed partial class Shelf
         ComposerUnderlay underlay;
         readonly RecallTaps taps=new RecallTaps();
         bool submitting,showInactive;
+        bool launching,submitOnArrival;
         bool dragging,dragMoved,targetPressed,paintedFeedback;
         Point dragOrigin,windowOrigin;
         float inputSize=SatelliteLook.TitleSize;
@@ -58,7 +60,7 @@ sealed partial class Shelf
             Zoom=SatelliteLook.FitZoom(work,scale);
             shadowPad=(int)Math.Ceiling(SatelliteLook.ShadowPad*Zoom);
             Tone=tone;
-            Text="创建游离卫星"; AccessibleName=Text; AccessibleDescription=SatelliteLook.DraftStatusText;
+            Text=WindowTitle; AccessibleName=Text; AccessibleDescription=SatelliteLook.DraftStatusText;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             ClientSize=new Size(Px(SatelliteLook.Width),Px(SatelliteLook.Height));
@@ -113,6 +115,7 @@ sealed partial class Shelf
         void ConfirmReminder() {
             string message=input.Text.Trim();
             if(submitting || message.Length==0) return;
+            if(launching) { submitOnArrival=true; return; }
             var now=DateTimeOffset.Now;
             if(schedule.DeadlinePassed(now)) {
                 OpenScheduleEditor();
@@ -152,7 +155,7 @@ sealed partial class Shelf
             confirm.Invalidate();
         }
         public void RefreshAppearance() {
-            if(!Visible || IsDisposed || submitting) return;
+            if(!Visible || IsDisposed || submitting || launching) return;
             UpdateControlColors();
             if(underlay==null) Invalidate();
             else if(!underlay.Present()) UseFallback();
@@ -161,10 +164,20 @@ sealed partial class Shelf
             underlay=new ComposerUnderlay(this,face);
             return underlay.Available?underlay:null;
         }
+        public void FocusDuringLaunch() {
+            if(IsDisposed || Visible) return;
+            launching=true;
+            Text="Orbit 卫星动效";
+            Opacity=0;
+            ActiveControl=input;
+            Show();
+            FocusInput();
+        }
         public bool PresentArrival(float orbitOpen) { return underlay.Present(orbitOpen); }
         protected override bool ShowWithoutActivation { get { return showInactive; } }
         public void Open(bool focus) {
             if(IsDisposed) return;
+            launching=false;
             UpdateControlColors();
             if(underlay!=null && underlay.Open()) {
                 // Keep the native controls in the input path. The underlay paints the visible editor.
@@ -181,10 +194,14 @@ sealed partial class Shelf
             } else UseFallback();
             if(SystemInformation.IsMenuAnimationEnabled) orbit.Start();
             if(underlay!=null || orbit.IsRunning) frames.Start();
-            showInactive=!focus;
-            ActiveControl=input;
-            Show();
-            if(focus) { Activate(); input.Focus(); }
+            Text=WindowTitle;
+            if(!Visible) {
+                showInactive=!focus;
+                ActiveControl=input;
+                Show();
+            }
+            if(focus) FocusInput();
+            if(submitOnArrival) { submitOnArrival=false; ConfirmReminder(); }
         }
         void UseFallback() {
             if(underlay!=null) { underlay.Dispose(); underlay=null; }
@@ -266,7 +283,7 @@ sealed partial class Shelf
             if(animate) FocusInput();
         }
         void SelectTimer(int minutes) {
-            schedule.ChooseTimer(minutes);
+            if(!schedule.ChooseTimer(minutes)) return;
             UpdateScheduleMark();
             DismissScheduleEditor(true);
         }
@@ -952,7 +969,10 @@ sealed partial class Shelf
         }
         void RenderFrame() {
             var surface=destination??this;
-            if(surface.IsDisposed) { Finish(false); return; }
+            if(surface.IsDisposed || (reminder!=null && (reminder.IsDisposed || reminder.Disposing))) {
+                Finish(false);
+                return;
+            }
             float ms=(float)clock.Elapsed.TotalMilliseconds;
             float minWidth=SatelliteLook.CoreOffset*2;
             float w=start.Width/zoom,h=start.Height/zoom;

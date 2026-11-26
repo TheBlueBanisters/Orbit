@@ -21,7 +21,9 @@ sealed partial class Shelf
         public const float TitleSize=18.5f;
         public const float MinimumTitleSize=12.5f;
         static readonly string TitleFamily=ChooseFamily("Noto Serif SC Medium","Noto Serif SC","Microsoft YaHei UI");
-        static readonly Font StatusFont=new Font(ChooseFamily("Noto Sans SC","Microsoft YaHei UI"),14,FontStyle.Regular,GraphicsUnit.Pixel);
+        static readonly string StatusFamily=ChooseFamily("Noto Sans SC","Microsoft YaHei UI");
+        static readonly string ClockFamily=ChooseFamily("Cascadia Mono","Consolas");
+        static readonly Font StatusFont=MakeStatusFont(14);
         public static readonly Color WarningTone=Color.FromArgb(242,73,96);
         public static readonly Color[] Palette={
             Color.FromArgb(0x8a,0xbb,0xa6),Color.FromArgb(0x9e,0xcb,0xe5),
@@ -85,6 +87,12 @@ sealed partial class Shelf
         }
         public static Font MakeTitleFont(float size) {
             return new Font(TitleFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        }
+        public static Font MakeStatusFont(float size) {
+            return new Font(StatusFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
+        }
+        public static Font MakeClockFont(float size) {
+            return new Font(ClockFamily,size,FontStyle.Regular,GraphicsUnit.Pixel);
         }
         static string ChooseFamily(params string[] names) {
             foreach(string name in names)

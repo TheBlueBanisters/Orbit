@@ -20,7 +20,7 @@ sealed partial class Shelf
         public bool Finished { get { return finished; } }
         DateTimeOffset start,deadline;
         int minutes;
-        bool finished;
+        bool finished,confirmed;
 
         public string DraftLabel {
             get {
@@ -32,17 +32,21 @@ sealed partial class Shelf
         }
 
         public void ToggleOutcome() {
+            if(confirmed) return;
             Outcome=Outcome==SatelliteOutcome.Completion?SatelliteOutcome.TimeLimit:SatelliteOutcome.Completion;
         }
         public void Next() {
+            if(confirmed) return;
             Mode=(SatelliteTaskMode)(((int)Mode+1)%3);
             End=deadline=default(DateTimeOffset);
             minutes=0;
             finished=false;
         }
-        public void ChooseTimer(int duration) {
+        public bool ChooseTimer(int duration) {
+            if(confirmed && Mode!=SatelliteTaskMode.Timer) return false;
             Mode=SatelliteTaskMode.Timer;
             minutes=duration;
+            return true;
         }
         public string TimerEntry {
             get { return minutes>0?minutes.ToString(CultureInfo.InvariantCulture):""; }
@@ -64,6 +68,7 @@ sealed partial class Shelf
             return true;
         }
         public string ChooseDeadline(string text,DateTimeOffset now,TimeZoneInfo zone) {
+            if(confirmed && Mode!=SatelliteTaskMode.Deadline) return "任务类型已固定";
             DateTimeOffset selected;
             string error=ValidateDeadline(text,now,zone,out selected);
             if(error==null) { Mode=SatelliteTaskMode.Deadline; deadline=selected; }
@@ -72,6 +77,10 @@ sealed partial class Shelf
         public bool DeadlinePassed(DateTimeOffset now) {
             return Mode==SatelliteTaskMode.Deadline && deadline!=default(DateTimeOffset) &&
                 (deadline<=now || deadline.Date!=now.Date);
+        }
+        public void Confirm(DateTimeOffset now) {
+            confirmed=true;
+            Begin(now);
         }
         public void Begin(DateTimeOffset now) {
             if(Mode==SatelliteTaskMode.Timer && minutes>0) Start(now,now.AddMinutes(minutes));
@@ -198,7 +207,7 @@ sealed partial class Shelf
         static readonly int[] Minutes={30,90,120};
         readonly Shelf shelf;
         readonly float scale;
-        readonly Font ui,clock;
+        readonly Font ui,heading,clock;
         readonly Label title=new Label(), hint=new Label(), outcomeLabel=new Label();
         readonly TextBox time=new TextBox();
         readonly DeadlineInput deadlineTime=new DeadlineInput();
@@ -222,16 +231,17 @@ sealed partial class Shelf
             Func<string,string> setDeadline,Action dismissed,Action toggleOutcome) {
             this.shelf=shelf; this.scale=scale;
             this.selectTimer=selectTimer; this.setDeadline=setDeadline; this.dismissed=dismissed; this.toggleOutcome=toggleOutcome;
-            ui=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);
-            clock=new Font("Consolas",14.5f*scale,FontStyle.Regular,GraphicsUnit.Pixel);
+            ui=SatelliteLook.MakeStatusFont(12*scale);
+            heading=SatelliteLook.MakeTitleFont(13*scale);
+            clock=SatelliteLook.MakeClockFont(14.25f*scale);
             Text="Orbit 卫星任务";
             FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual; TopMost=true;
             ShowInTaskbar=false; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             Font=ui;
-            title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
+            title.Font=heading; title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
             hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
             outcomeLabel.TextAlign=ContentAlignment.MiddleRight; outcomeLabel.TabStop=false;
-            outcomeLabel.AccessibleName="到期方式，右键切换";
+            outcomeLabel.AccessibleName=toggleOutcome==null?"到期方式":"到期方式，右键切换";
             time.TextAlign=HorizontalAlignment.Center;
             time.AccessibleName="自定义时长，分钟数或小时冒号分钟";
             time.MaxLength=16;
@@ -280,7 +290,7 @@ sealed partial class Shelf
                 shelf.ThemeColor(completionNight,completionDay),blend);
         }
         void OnFrameMouseUp(object sender,MouseEventArgs e) {
-            if(open && e.Button==MouseButtons.Right) toggleOutcome();
+            if(open && e.Button==MouseButtons.Right && toggleOutcome!=null) toggleOutcome();
         }
         public void SetOutcome(SatelliteSchedule schedule) {
             string name=schedule.OutcomeLabel;
@@ -494,7 +504,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) {
-                frames.Dispose(); ui.Dispose(); clock.Dispose();
+                frames.Dispose(); ui.Dispose(); heading.Dispose(); clock.Dispose();
                 if(shell!=null && !shell.IsDisposed) shell.Dispose();
             }
         }
