@@ -151,7 +151,7 @@ sealed partial class Shelf
     void DrawNotesWordmark(Graphics g,float mid) {
         var state=g.Save();
         g.TranslateTransform(HeaderWordX,mid-HeaderWordHeight/2);
-        using(var pen=new Pen(WordmarkInk,3f) {
+        using(var pen=new Pen(WordmarkInk,2.05f) {
             StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
         })
         using(var strokes=new GraphicsPath()) {
@@ -263,6 +263,7 @@ sealed partial class Shelf
         public void PaintNotebook(Graphics g,float scale) {
             if(ClientSize.Width<=0 || ClientSize.Height<=0) return;
             var target=new RectangleF(Left/scale,Top/scale,Width/scale,Height/scale);
+            PaintRules(g,target,scale);
             if(TextLength>0 || composing) {
                 UpdatePrintedText();
                 g.DrawImage(printed,target);
@@ -283,6 +284,32 @@ sealed partial class Shelf
                 using(var pen=new SolidBrush(ink))
                     g.FillRectangle(pen,target.X+pixel.X/scale,target.Y+pixel.Y/scale,pixel.Width/scale,pixel.Height/scale);
             }
+        }
+        void MeasureRows(int first,out int top,out int pitch) {
+            top=0; pitch=Math.Max(1,(int)Math.Round(Font.GetHeight()));
+            int firstChar=GetFirstCharIndexFromLine(first);
+            if(firstChar<0 || firstChar>=TextLength) return;
+            int nextChar=GetFirstCharIndexFromLine(first+1);
+            int firstY=GetPositionFromCharIndex(firstChar).Y;
+            if(firstY>=0 && firstY<ClientSize.Height) top=firstY;
+            if(nextChar>=0 && nextChar<TextLength) {
+                int difference=GetPositionFromCharIndex(nextChar).Y-firstY;
+                if(difference>0) pitch=difference;
+            }
+        }
+        void PaintRules(Graphics g,RectangleF body,float zoom) {
+            int first=SendMessage(Handle,0x00ce,IntPtr.Zero,IntPtr.Zero).ToInt32();
+            int top,pitch;
+            MeasureRows(first,out top,out pitch);
+            int clearance=Math.Max(2,(int)Math.Round(2.25f*shelf.scale));
+            var rule=Color.FromArgb(36,shelf.ThemeColor(0x90acbf,0x617f94));
+            var state=g.Save();
+            g.SmoothingMode=SmoothingMode.None;
+            using(var pen=new Pen(rule,1/zoom)) {
+                for(float y=body.Top+(top+pitch-clearance+.5f)/zoom;y<body.Bottom;y+=pitch/zoom)
+                    g.DrawLine(pen,body.Left,y,body.Right,y);
+            }
+            g.Restore(state);
         }
         void UpdatePrintedText() {
             if(printed==null || printed.Size!=ClientSize) {
@@ -308,7 +335,9 @@ sealed partial class Shelf
         public void ReadScroll(out int first,out int total,out int page) {
             first=SendMessage(Handle,0x00ce,IntPtr.Zero,IntPtr.Zero).ToInt32();
             total=SendMessage(Handle,0x00ba,IntPtr.Zero,IntPtr.Zero).ToInt32();
-            page=Math.Max(1,ClientSize.Height/Font.Height);
+            int top,pitch;
+            MeasureRows(first,out top,out pitch);
+            page=Math.Max(1,ClientSize.Height/pitch);
         }
         public void ScrollWheel(int delta) {
             wheelRemainder+=delta;
@@ -340,10 +369,13 @@ sealed partial class Shelf
                     if(Capture) InvalidateText();
                     break;
             }
-            if(m.Msg==0x000f && !inline && !composing && TextLength==0)
-                using(var g=Graphics.FromHwnd(Handle))
+            if(m.Msg!=0x000f || inline || ClientSize.Width<=2) return;
+            using(var g=Graphics.FromHwnd(Handle)) {
+                PaintRules(g,ClientRectangle,1);
+                if(!composing && TextLength==0)
                     TextRenderer.DrawText(g,Cue,Font,new Rectangle(2,0,ClientSize.Width-2,Font.Height),shelf.NotebookCueInk,
                         TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+            }
         }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
