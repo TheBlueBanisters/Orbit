@@ -28,6 +28,10 @@ sealed partial class Shelf
             Color.FromArgb(138,246,181),Color.FromArgb(155,220,255),Color.FromArgb(255,221,145),
             Color.FromArgb(255,153,164),Color.FromArgb(226,233,241)
         };
+        static readonly Color[] DayCorePalette={
+            Color.FromArgb(88,191,158),Color.FromArgb(112,191,233),Color.FromArgb(221,176,103),
+            Color.FromArgb(229,139,153),Color.FromArgb(170,186,204)
+        };
         static readonly Color[] DayStatusPalette={
             Color.FromArgb(46,90,78),Color.FromArgb(47,92,119),Color.FromArgb(110,80,35),
             Color.FromArgb(128,63,73),Color.FromArgb(71,86,105)
@@ -168,7 +172,8 @@ sealed partial class Shelf
             g.Restore(state);
         }
         static void PaintTarget(Graphics g,Color tone,double seconds,bool halo,float daylight) {
-            Color rings=Tint(tone,StatusInk(tone,1),daylight*.78f);
+            Color daylightCore=DayCorePalette[PaletteIndex(tone)];
+            Color rings=Tint(tone,daylightCore,daylight);
             if(halo) {
                 const float size=CoreRadius+2;
                 var box=new RectangleF(-size,-size,size*2,size*2);
@@ -185,12 +190,13 @@ sealed partial class Shelf
                 float drift=(float)(seconds*RotationSpeed*(1+i*LayerSpeedDelta))*(i%2==0?1:-1);
                 float thickness=(i%2==1?2.65f:1.95f)+.45f*daylight;
                 float start=initial+drift+gap/2;
-                using(var ring=new Pen(Alpha(rings,i==RingLayers-1?.71f:.91f),thickness) {
+                float ringOpacity=i==RingLayers-1?Mix(.71f,.88f,daylight):Mix(.91f,.98f,daylight);
+                using(var ring=new Pen(Alpha(rings,ringOpacity),thickness) {
                     StartCap=LineCap.Round,EndCap=LineCap.Round
                 }) g.DrawArc(ring,-r,-r,r*2,r*2,start,360-gap);
             }
             if(!halo)
-                using(var centerDot=new SolidBrush(Tint(CoreDotColor(tone),rings,daylight*.75f)))
+                using(var centerDot=new SolidBrush(Tint(CoreDotColor(tone),Tint(daylightCore,Color.White,.16f),daylight)))
                     g.FillEllipse(centerDot,-5,-5,10,10);
         }
         static Bitmap CoreBed(Color tone,bool day) {
@@ -204,9 +210,9 @@ sealed partial class Shelf
             int pixels=(int)(extent*2*resolution);
             var result=new Bitmap(pixels,pixels,PixelFormat.Format32bppPArgb);
             var light=OrbitColor(tone);
-            var dial=day?StatusInk(tone,1):tone;
-            var discTop=day?Tint(Color.FromArgb(242,248,252),tone,.12f):Tint(Color.FromArgb(34,40,47),tone,.22f);
-            var discBottom=day?Tint(Color.FromArgb(231,240,246),tone,.11f):Color.FromArgb(24,31,39);
+            var daylightCore=DayCorePalette[PaletteIndex(tone)];
+            var discTop=day?Tint(Color.FromArgb(245,250,253),daylightCore,.10f):Tint(Color.FromArgb(34,40,47),tone,.22f);
+            var discBottom=day?Tint(Color.FromArgb(232,241,247),daylightCore,.08f):Color.FromArgb(24,31,39);
             using(var g=Graphics.FromImage(result)) {
                 Setup(g,resolution);
                 g.TranslateTransform(extent,extent);
@@ -221,7 +227,8 @@ sealed partial class Shelf
                         }) g.FillPath(lightFalloff,path);
                     }
                 using(var nucleus=new LinearGradientBrush(new RectangleF(-5,-5,10,10),
-                    day?Tint(tone,Color.White,.14f):CoreDotColor(tone),day?Tint(dial,tone,.48f):Tint(tone,light,.53f),
+                    day?Tint(daylightCore,Color.White,.26f):CoreDotColor(tone),
+                    day?Tint(daylightCore,light,.12f):Tint(tone,light,.53f),
                     LinearGradientMode.ForwardDiagonal)) g.FillEllipse(nucleus,-5,-5,10,10);
             }
             return result;
@@ -234,8 +241,8 @@ sealed partial class Shelf
             float haloWidth=9.6f*widthScale;
             var ink=OrbitColor(tone);
             var shine=Color.FromArgb((ink.R*4+255)/5,(ink.G*4+255)/5,(ink.B*4+255)/5);
-            var bandBase=Tint(ink,Tint(StatusInk(tone,1),tone,.42f),daylight);
-            var bandLight=Tint(shine,Tint(tone,ink,.6f),daylight);
+            var bandBase=Tint(ink,DayCorePalette[PaletteIndex(tone)],daylight);
+            var bandLight=Tint(shine,Tint(ink,Color.White,.12f),daylight);
             float glowOpacity=opacity*(1-daylight);
 
             // The projection onto the light direction in ellipse space is cos(angle - phase).
@@ -263,7 +270,7 @@ sealed partial class Shelf
                 Alpha(ink,.028f*glowOpacity),Alpha(ink,.115f*glowOpacity),6*widthScale):null)
             using(var glow=glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
                 Alpha(ink,.046f*glowOpacity),Alpha(ink,.174f*glowOpacity),4.3f*widthScale):null)
-            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(bandBase,Mix(.39f,.84f,daylight)*opacity),
+            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(bandBase,Mix(.39f,.93f,daylight)*opacity),
                 Alpha(bandLight,.97f*opacity),(OrbitWidth+.68f*daylight)*widthScale))
             using(var highlight=halo && glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
                 Alpha(ink,.025f*glowOpacity),Alpha(Tint(shine,Color.White,.62f),.93f*glowOpacity),.8f*widthScale):null) {
