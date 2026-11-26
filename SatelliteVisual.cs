@@ -14,7 +14,7 @@ sealed partial class Shelf
         public const string StatusText="任务进行中";
         public const int RingLayers=3;
         public const float GapRatio=.22f, RotationSpeed=4.8f, LayerSpeedDelta=.18f;
-        public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=2.7f;
+        public const float OrbitTilt=-34, OrbitRatio=.40f, OrbitReach=1.26f, OrbitWidth=3.55f;
         public const double OrbitSeconds=6.4;
         public const float TitleSize=18.5f;
         public const float MinimumTitleSize=12.5f;
@@ -178,22 +178,16 @@ sealed partial class Shelf
             } else using(var disc=new SolidBrush(Tint(Color.FromArgb(34,40,47),Color.FromArgb(230,239,244),daylight)))
                 g.FillEllipse(disc,-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
             float gap=360*GapRatio;
-            using(var glint=halo && daylight<1?new Pen(Alpha(Tint(OrbitColor(tone),Color.White,.36f),.91f*(1-daylight)),.7f) {
-                StartCap=LineCap.Round,EndCap=LineCap.Round
-            }:null) {
-                for(int i=0;i<RingLayers;i++) {
-                    float ratio=(i+1f)/RingLayers;
-                    float r=halo?Mix(12.5f,23.1f,i/(RingLayers-1f)):TargetRadius*(.24f+.76f*ratio);
-                    float initial=33+i*118;
-                    float drift=(float)(seconds*RotationSpeed*(1+i*LayerSpeedDelta))*(i%2==0?1:-1);
-                    float thickness=halo?(i%2==1?1.8f:1.2f):(i%2==1?2.3f:1.4f);
-                    thickness+=.45f*daylight;
-                    float start=initial+drift+gap/2;
-                    using(var ring=new Pen(Alpha(rings,i==RingLayers-1?.71f:.91f),thickness) {
-                        StartCap=LineCap.Round,EndCap=LineCap.Round
-                    }) g.DrawArc(ring,-r,-r,r*2,r*2,start,360-gap);
-                    if(glint!=null) g.DrawArc(glint,-r,-r,r*2,r*2,start+16+i*22,i==1?51:31);
-                }
+            for(int i=0;i<RingLayers;i++) {
+                float ratio=(i+1f)/RingLayers;
+                float r=halo?Mix(12.5f,23.1f,i/(RingLayers-1f)):TargetRadius*(.24f+.76f*ratio);
+                float initial=33+i*118;
+                float drift=(float)(seconds*RotationSpeed*(1+i*LayerSpeedDelta))*(i%2==0?1:-1);
+                float thickness=(i%2==1?2.65f:1.95f)+.45f*daylight;
+                float start=initial+drift+gap/2;
+                using(var ring=new Pen(Alpha(rings,i==RingLayers-1?.71f:.91f),thickness) {
+                    StartCap=LineCap.Round,EndCap=LineCap.Round
+                }) g.DrawArc(ring,-r,-r,r*2,r*2,start,360-gap);
             }
             if(!halo)
                 using(var centerDot=new SolidBrush(Tint(CoreDotColor(tone),rings,daylight*.75f)))
@@ -220,16 +214,6 @@ sealed partial class Shelf
                 using(var background=new LinearGradientBrush(disc,discTop,discBottom,LinearGradientMode.ForwardDiagonal))
                     g.FillEllipse(background,disc);
                 if(!day)
-                    using(var boundary=new Pen(Alpha(dial,.42f),.7f))
-                        g.DrawEllipse(boundary,disc.X+.5f,disc.Y+.5f,disc.Width-1,disc.Height-1);
-                using(var tick=new Pen(Alpha(dial,.42f),.65f)) {
-                    for(int i=0;i<24;i++) {
-                        double a=i*Math.PI/12;
-                        float x=(float)Math.Cos(a),y=(float)Math.Sin(a),inside=i%6==0?24.0f:24.6f;
-                        g.DrawLine(tick,inside*x,inside*y,25.2f*x,25.2f*y);
-                    }
-                }
-                if(!day)
                     using(var path=new GraphicsPath()) {
                         path.AddEllipse(-10,-10,20,20);
                         using(var lightFalloff=new PathGradientBrush(path) {
@@ -239,26 +223,8 @@ sealed partial class Shelf
                 using(var nucleus=new LinearGradientBrush(new RectangleF(-5,-5,10,10),
                     day?Tint(tone,Color.White,.14f):CoreDotColor(tone),day?Tint(dial,tone,.48f):Tint(tone,light,.53f),
                     LinearGradientMode.ForwardDiagonal)) g.FillEllipse(nucleus,-5,-5,10,10);
-                using(var gleam=new SolidBrush(Alpha(Color.White,.8f))) g.FillEllipse(gleam,-2.85f,-2.9f,2.2f,2.2f);
-                using(var sparkle=new SolidBrush(Alpha(day?dial:light,day?.58f:.81f))) {
-                    PaintStarGleam(g,sparkle,23,-22,1.65f,2.9f);
-                    PaintStarGleam(g,sparkle,-25,16,1.2f,2.15f);
-                    g.FillEllipse(sparkle,7,27,1.55f,1.55f);
-                }
-                using(var dust=new SolidBrush(Alpha(dial,.53f))) {
-                    g.FillEllipse(dust,17,-27,1.2f,1.2f);
-                    g.FillEllipse(dust,-28,9,1.4f,1.4f);
-                }
             }
             return result;
-        }
-        static void PaintStarGleam(Graphics g,Brush ink,float x,float y,float width,float height) {
-            const float waist=.46f;
-            g.FillPolygon(ink,new[]{
-                new PointF(x,y-height),new PointF(x+waist,y-waist),new PointF(x+width,y),
-                new PointF(x+waist,y+waist),new PointF(x,y+height),new PointF(x-waist,y+waist),
-                new PointF(x-width,y),new PointF(x-waist,y-waist)
-            });
         }
         static void PaintOrbit(Graphics g,Color tone,double seconds,float openness,bool halo,float daylight) {
             float radius=CoreRadius*OrbitReach;
