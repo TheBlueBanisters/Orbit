@@ -107,7 +107,7 @@ sealed partial class Shelf
     void PublishSatellite(SatelliteComposer draft,string message) {
         var from=draft.FaceOnScreen;
         var work=Screen.FromRectangle(Rectangle.Round(from)).WorkingArea;
-        var satellite=new Satellite(this,message,draft.Seconds,draft.Tone);
+        var satellite=new Satellite(this,message,draft.Motion,draft.Tone);
         satellite.Place(work,draft.Zoom,Point.Round(Center(from)));
         if(satellites.Count>0)
             paletteCursor=(Array.IndexOf(SatelliteLook.Palette,draft.Tone)+1)%SatelliteLook.Palette.Length;
@@ -180,12 +180,12 @@ sealed partial class Shelf
         CapsuleLayer layer;
         SatelliteBackdrop backdrop;
         Font titleFont;
-        readonly double startingPhase;
+        readonly SatelliteFrame startingMotion;
         public Color Tone { get; private set; }
         Rectangle ParkedBounds { get { return parkedBounds; } }
 
-        public Satellite(Shelf shelf,string message,double startingPhase,Color tone) {
-            this.shelf=shelf; this.message=message; this.startingPhase=startingPhase;
+        public Satellite(Shelf shelf,string message,SatelliteFrame startingMotion,Color tone) {
+            this.shelf=shelf; this.message=message; this.startingMotion=startingMotion;
             Tone=tone;
             Text="Orbit 游离卫星"; AccessibleName=message; AccessibleDescription=SatelliteLook.StatusText;
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
@@ -208,7 +208,15 @@ sealed partial class Shelf
                     face.Width*zoom,face.Height*zoom);
             }
         }
-        public double Seconds { get { return startingPhase+orbit.Elapsed.TotalSeconds; } }
+        public SatelliteFrame Motion {
+            get {
+                double elapsed=orbit.Elapsed.TotalSeconds;
+                float fade=1-Smooth(Fraction((float)elapsed/.22f));
+                return new SatelliteFrame(startingMotion.Seconds+elapsed,
+                    startingMotion.CoreAngle+elapsed*SatelliteLook.RotationSpeed,
+                    startingMotion.Waiting*fade,startingMotion.Heartbeat*fade);
+            }
+        }
         public void Place(Rectangle work,float scale,Point center) {
             zoom=SatelliteLook.FitZoom(work,scale);
             float width;
@@ -275,6 +283,7 @@ sealed partial class Shelf
         public Form PrepareLanding() {
             if(!layer.Available) return null;
             landing=true;
+            if(SystemInformation.IsMenuAnimationEnabled) orbit.Start();
             Text="Orbit 卫星动效";
             SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)|SatellitePassThrough);
             return this;
@@ -373,7 +382,9 @@ sealed partial class Shelf
             UseRegion(); Invalidate();
         }
         void PaintReminderContents(Graphics g,float orbitOpen=1) {
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds,shelf.satelliteHalo,shelf.daylight,orbitOpen);
+            var motion=Motion;
+            SatelliteLook.PaintRimSweep(g,face,Tone,shelf.daylight,motion);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.satelliteHalo,shelf.daylight,orbitOpen);
             PaintContents(g,face,1);
         }
         protected override void OnPaint(PaintEventArgs e) {

@@ -16,7 +16,8 @@ sealed partial class Shelf
         Font inputFont;
         readonly ToolTip hints=new ToolTip();
         readonly Stopwatch orbit=new Stopwatch();
-        readonly Timer frames=new Timer { Interval=33 };
+        readonly SatelliteDraftMotion draftMotion=new SatelliteDraftMotion();
+        readonly Timer frames=new Timer { Interval=15 };
         readonly RectangleF face;
         readonly Rectangle inputMask;
         ComposerUnderlay underlay;
@@ -68,6 +69,7 @@ sealed partial class Shelf
             input.TextChanged+=delegate {
                 taps.Clear();
                 confirm.Enabled=!string.IsNullOrWhiteSpace(input.Text);
+                draftMotion.SetWaiting(!confirm.Enabled,orbit.Elapsed.TotalSeconds);
                 confirm.Invalidate();
                 FitInput();
                 RefreshAppearance();
@@ -79,9 +81,9 @@ sealed partial class Shelf
             frames.Tick+=delegate {
                 MoveStar();
                 UpdateControlColors();
-                if(underlay==null) Invalidate(new Rectangle(0,0,Px(SatelliteLook.TextStart-4),Height));
+                if(underlay==null) Invalidate();
                 else if(orbit.IsRunning || dragging || input.NeedsFrame) {
-                    if(!underlay.Present(Seconds)) UseFallback();
+                    if(!underlay.Present()) UseFallback();
                 }
             };
         }
@@ -101,7 +103,7 @@ sealed partial class Shelf
             input.Select(start,length);
             previous.Dispose();
         }
-        public double Seconds { get { return orbit.Elapsed.TotalSeconds; } }
+        public SatelliteFrame Motion { get { return draftMotion.Read(orbit.Elapsed.TotalSeconds,orbit.IsRunning); } }
         void UpdateControlColors() {
             float daylight=shelf.daylight;
             if(controlDaylight==daylight) return;
@@ -114,13 +116,13 @@ sealed partial class Shelf
             if(!Visible || IsDisposed || submitting) return;
             UpdateControlColors();
             if(underlay==null) Invalidate();
-            else if(!underlay.Present(Seconds)) UseFallback();
+            else if(!underlay.Present()) UseFallback();
         }
         public Form PrepareLaunch() {
             underlay=new ComposerUnderlay(this,face);
             return underlay.Available?underlay:null;
         }
-        public bool PresentArrival(float orbitOpen) { return underlay.Present(0,orbitOpen); }
+        public bool PresentArrival(float orbitOpen) { return underlay.Present(orbitOpen); }
         public void Open() {
             if(IsDisposed) return;
             UpdateControlColors();
@@ -228,7 +230,9 @@ sealed partial class Shelf
             var g=e.Graphics;
             SatelliteLook.Setup(g,Zoom);
             SatelliteLook.PaintShell(g,face,1,shelf.daylight,shelf.satelliteHalo?Tone:(Color?)null,true);
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,Seconds,shelf.satelliteHalo,shelf.daylight);
+            var motion=Motion;
+            SatelliteLook.PaintRimSweep(g,face,Tone,shelf.daylight,motion);
+            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.satelliteHalo,shelf.daylight);
             PaintEditor(g,face,1);
         }
         public void PaintEditor(Graphics g,RectangleF face,float opacity) {
@@ -460,17 +464,19 @@ sealed partial class Shelf
                 awaitingEditor=false;
                 Text=string.Empty;
                 SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~SatellitePassThrough);
-                if(!Present(0)) return false;
+                if(!Present()) return false;
                 if(!Visible) Show();
                 return true;
             }
-            public bool Present(double seconds,float orbitOpen=1) {
+            public bool Present(float orbitOpen=1) {
                 if(!layer.Available) return false;
                 bool halo=owner.shelf.satelliteHalo;
                 float daylight=owner.shelf.daylight;
                 var g=layer.Graphics;
                 backdrop.Paint(g,halo,daylight);
-                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,seconds,halo,daylight,orbitOpen);
+                var motion=owner.Motion;
+                SatelliteLook.PaintRimSweep(g,face,tone,daylight,motion);
+                SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,tone,motion,halo,daylight,orbitOpen);
                 owner.PaintEditor(g,face,1);
                 return layer.Present(Handle,surfacePosition);
             }
@@ -688,7 +694,7 @@ sealed partial class Shelf
         readonly float zoom;
         readonly float padLeft,padTop,bodyHeight;
         readonly Color tone;
-        readonly double draftSeconds;
+        readonly SatelliteFrame draftMotion;
         readonly string draftText;
         readonly Font draftFont;
         readonly Timer frames=new Timer { Interval=10 };
@@ -703,7 +709,7 @@ sealed partial class Shelf
             Form destination,SatelliteComposer draft) {
             this.shelf=shelf; this.destination=destination; this.draft=draft;
             this.mode=mode; this.start=start; this.end=end; this.zoom=zoom; this.origin=origin; this.tone=tone; reminder=item;
-            if(draft!=null) draftSeconds=draft.Seconds;
+            if(draft!=null) draftMotion=draft.Motion;
             if(mode==SatelliteMotion.Recall && draft!=null) {
                 draftText=draft.ReminderText.Length==0?"输入提醒":draft.ReminderText;
                 draftFont=SatelliteLook.MakeTitleFont(draft.ReminderSize);
@@ -821,8 +827,10 @@ sealed partial class Shelf
             bool halo=shelf.satelliteHalo;
             float daylight=shelf.daylight;
             SatelliteLook.PaintShell(g,face,shellAlpha,daylight,halo?tone:(Color?)null);
+            var motion=(reminder==null?draftMotion:reminder.Motion).Fade(shellAlpha);
+            SatelliteLook.PaintRimSweep(g,face,tone,daylight,motion);
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,reminder==null?draftSeconds:reminder.Seconds,halo,daylight,orbitOpen);
+            SatelliteLook.PaintCore(g,core,coreScale,tone,motion,halo,daylight,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(mode==SatelliteMotion.Launch) draft.PaintEditor(g,face,contentAlpha);
             else if(draftFont!=null)
