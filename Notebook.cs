@@ -9,20 +9,24 @@ using System.Windows.Forms;
 
 sealed partial class Shelf
 {
-    readonly Timer notebookMotion=new Timer { Interval=16 };
+    const string NotebookTitle="Notes";
+    readonly Timer notebookMotion=new Timer { Interval=15 };
     readonly Timer notebookSave=new Timer { Interval=400 };
     readonly Stopwatch notebookClock=new Stopwatch();
     NotebookEditor notebook;
     Font notebookFont;
+    Bitmap notebookFront,notebookBack;
     float notebookScale,notebookFace,flipFrom;
-    bool notebookOpen,notebookDirty;
+    bool notebookOpen,notebookDirty,notebookFineTimer;
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
     string NotebookFile { get { return Path.Combine(Path.GetDirectoryName(file),"notes.txt"); } }
     bool NotebookActive { get { return notebookOpen || notebookMotion.Enabled; } }
     Color NotebookPaper { get { return ThemeColor(0x23282e,0xf3f7fa); } }
 
     void InitializeNotebook() {
-        notebook=new NotebookEditor(this) { Visible=false,AccessibleName="记事板" };
+        notebook=new NotebookEditor(this) { Visible=false,AccessibleName=NotebookTitle };
         try { if(File.Exists(NotebookFile)) notebook.Text=File.ReadAllText(NotebookFile); }
         catch(Exception ex) { loadError="读取记事板失败："+ex.Message; }
         notebook.TextChanged+=delegate {
@@ -30,13 +34,7 @@ sealed partial class Shelf
             notebookSave.Stop(); notebookSave.Start();
         };
         notebookSave.Tick+=delegate { FlushNotebook(); };
-        notebookMotion.Tick+=delegate {
-            float t=Fraction(notebookClock.ElapsedMilliseconds/260f);
-            notebookFace=Mix(flipFrom,notebookOpen?1:0,Smooth(t));
-            if(t>=1) { notebookMotion.Stop(); UpdateSatelliteButtonTimer(); }
-            Invalidate();
-            if(t>=1) SyncNotebookEditor();
-        };
+        notebookMotion.Tick+=delegate { AdvanceNotebookFlip(); };
         Controls.Add(notebook);
     }
     bool FlushNotebook() {
@@ -53,6 +51,7 @@ sealed partial class Shelf
         } catch(Exception ex) { Notify("保存记事板失败："+ex.Message); return false; }
     }
     void DisposeNotebook() {
+        StopNotebookFlip();
         notebookMotion.Dispose(); notebookSave.Dispose();
         if(notebook!=null) notebook.Dispose();
         if(notebookFont!=null) notebookFont.Dispose();
@@ -68,14 +67,59 @@ sealed partial class Shelf
         tip.Hide(this);
         tip.SetToolTip(this,null);
 
-        if(SystemInformation.IsMenuAnimationEnabled && composition) {
-            flipFrom=notebookFace;
-            notebookClock.Restart();
+        if(!SystemInformation.IsMenuAnimationEnabled || !composition) { FinishNotebookFlip(); return; }
+        flipFrom=notebookFace;
+        if(!notebookMotion.Enabled) {
+            notebookFineTimer=timeBeginPeriod(1)==0;
             notebookMotion.Start();
-        } else {
-            notebookMotion.Stop();
-            notebookFace=notebookOpen?1:0;
+            SyncNotebookEditor();
+            notebookFront=CaptureNotebookFace(false);
+            notebookBack=CaptureNotebookFace(true);
+            UpdateSatelliteButtonTimer();
         }
+        notebookClock.Restart();
+        AdvanceNotebookFlip();
+    }
+    Bitmap CaptureNotebookFace(bool back) {
+        var image=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+        using(var g=Graphics.FromImage(image)) DrawPanel(g,true,true,back);
+        return image;
+    }
+    void AdvanceNotebookFlip() {
+        if(!composition || !Visible || maskVisible!=true || notebookFront==null || notebookFront.Size!=ClientSize) {
+            FinishNotebookFlip();
+            return;
+        }
+        float target=notebookOpen?1:0;
+        float duration=Mix(155,320,Math.Abs(target-flipFrom));
+        float t=Fraction(notebookClock.ElapsedMilliseconds/duration);
+        if(t>=1) { FinishNotebookFlip(); return; }
+        notebookFace=Mix(flipFrom,target,Mix(t,Smooth(t),.42f));
+        PaintLayeredPanel();
+    }
+    bool PresentNotebookFlip() {
+        var g=panelLayer.Graphics;
+        g.ResetTransform(); g.ResetClip();
+        g.CompositingMode=CompositingMode.SourceCopy;
+        g.InterpolationMode=InterpolationMode.Bilinear;
+        g.PixelOffsetMode=PixelOffsetMode.Half;
+        g.Clear(Color.Transparent);
+
+        var image=notebookFace<.5f?notebookFront:notebookBack;
+        float width=Math.Max(1,Width*(float)Math.Abs(Math.Cos(Math.PI*notebookFace)));
+        if(width>=Width-.02f) g.DrawImageUnscaled(image,Point.Empty);
+        else g.DrawImage(image,new RectangleF((Width-width)*.5f,0,width,Height));
+        return panelLayer.Present(Handle,ClientRectangle);
+    }
+    void StopNotebookFlip() {
+        notebookMotion.Stop();
+        if(notebookFineTimer) { timeEndPeriod(1); notebookFineTimer=false; }
+        if(notebookFront!=null) { notebookFront.Dispose(); notebookFront=null; }
+        if(notebookBack!=null) { notebookBack.Dispose(); notebookBack=null; }
+    }
+    void FinishNotebookFlip() {
+        StopNotebookFlip();
+        notebookFace=notebookOpen?1:0;
         SyncNotebookEditor();
         UpdateSatelliteButtonTimer();
         Invalidate();
@@ -115,7 +159,7 @@ sealed partial class Shelf
             g.DrawLine(icon,x+3,mid-2,x+9,mid-2);
             g.DrawLine(icon,x+3,mid+2,x+8,mid+2);
         }
-        HeaderLabel(g,"记事板","Microsoft YaHei UI",14,Ink,x+21,mid);
+        HeaderLabel(g,NotebookTitle,"Segoe UI",15,Ink,x+21,mid);
         var back=NotebookReturnBox(face);
         var center=Center(back);
         using(var shape=Rounded(back,7))

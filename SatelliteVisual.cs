@@ -152,6 +152,52 @@ sealed partial class Shelf
                 using(var edge=new Pen(rim,1)) g.DrawPath(edge,path);
             }
         }
+        static Color WarningInk(float daylight) {
+            return Tint(Color.FromArgb(255,103,122),Color.FromArgb(190,25,54),daylight);
+        }
+        public static void PaintWarningShell(Graphics g,RectangleF face,float daylight,float opacity,float flash) {
+            if(opacity<=0) return;
+            var glow=Tint(Color.FromArgb(255,51,83),Color.FromArgb(235,61,88),daylight);
+            var top=Tint(Color.FromArgb(99,30,49),Color.FromArgb(255,233,237),daylight);
+            var bottom=Tint(Color.FromArgb(61,23,39),Color.FromArgb(252,201,211),daylight);
+            top=Tint(top,glow,.11f*flash);
+            using(var path=Rounded(face,Corner(face)))
+            using(var halo=new Pen(Alpha(glow,opacity*Mix(.22f,.43f,flash)),5.8f))
+            using(var fill=new LinearGradientBrush(face,Alpha(top,.98f*opacity),Alpha(bottom,.96f*opacity),
+                LinearGradientMode.Vertical))
+            using(var edge=new Pen(Alpha(glow,opacity*Mix(.84f,1,flash)),1.7f)) {
+                g.DrawPath(halo,path);
+                g.FillPath(fill,path);
+                g.DrawPath(edge,path);
+            }
+        }
+        public static void PaintWarningMark(Graphics g,PointF center,float scale,float daylight,float opacity,float flash) {
+            if(opacity<=0 || scale<=0) return;
+            var state=g.Save();
+            g.TranslateTransform(center.X,center.Y);
+            g.ScaleTransform(scale,scale);
+            var ink=WarningInk(daylight);
+            var light=Tint(ink,Color.FromArgb(255,206,215),Mix(.32f,.12f,daylight)+.19f*flash);
+            var fill=Tint(Color.FromArgb(83,23,43),Color.FromArgb(255,213,222),daylight);
+            using(var cloud=new GraphicsPath()) {
+                cloud.AddEllipse(-25,-24,50,48);
+                using(var falloff=new PathGradientBrush(cloud) {
+                    CenterColor=Alpha(ink,opacity*Mix(.35f,.60f,flash)),SurroundColors=new[]{Alpha(ink,0)}
+                }) g.FillPath(falloff,cloud);
+            }
+            using(var triangle=new GraphicsPath())
+            using(var baseInk=new SolidBrush(Alpha(fill,opacity)))
+            using(var line=new Pen(Alpha(light,opacity),2.5f) { LineJoin=LineJoin.Round })
+            using(var mark=new Pen(Alpha(light,opacity),3.15f) { StartCap=LineCap.Round,EndCap=LineCap.Round })
+            using(var dot=new SolidBrush(Alpha(light,opacity))) {
+                triangle.AddPolygon(new[]{new PointF(0,-18),new PointF(19,15),new PointF(-19,15)});
+                g.FillPath(baseInk,triangle);
+                g.DrawPath(line,triangle);
+                g.DrawLine(mark,0,-5,0,3.5f);
+                g.FillEllipse(dot,-1.65f,7,3.3f,3.3f);
+            }
+            g.Restore(state);
+        }
         public static void PaintRimReflection(Graphics g,RectangleF face,Color tone,float daylight,SatelliteFrame motion) {
             if(motion.Waiting<.008f) return;
             const double period=5.4;
@@ -378,9 +424,9 @@ sealed partial class Shelf
         public static PointF StatusPosition(RectangleF face,float textHeight) {
             return new PointF(face.Left+TextStart+1,TopOfText(face,textHeight)+textHeight+LineGap);
         }
-        public static void PaintStatus(Graphics g,PointF position,string status,Color tone,float opacity,float daylight) {
+        public static void PaintStatus(Graphics g,PointF position,string status,Color tone,float opacity,float daylight,bool warning=false) {
             if(opacity<=0 || string.IsNullOrEmpty(status)) return;
-            using(var brush=new SolidBrush(Alpha(StatusInk(tone,daylight),opacity)))
+            using(var brush=new SolidBrush(Alpha(warning?WarningInk(daylight):StatusInk(tone,daylight),opacity)))
                 g.DrawString(status,StatusFont,brush,position);
         }
     }

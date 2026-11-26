@@ -210,7 +210,7 @@ sealed partial class Shelf
     void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
         panelDirty|=!effectsOnly;
-        if(queued) return;
+        if(queued || notebookMotion.Enabled) return;
         queued=true;
         BeginInvoke(new Action(PaintLayeredPanel));
     }
@@ -224,6 +224,7 @@ sealed partial class Shelf
         composition=false;
         SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
         DockCorner(); maskVisible=null; UpdateMask(!obstructed);
+        if(notebookMotion.Enabled) FinishNotebookFlip();
     }
     Rectangle PanelPixels(RectangleF region) {
         return Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(
@@ -249,6 +250,15 @@ sealed partial class Shelf
             panelDirty=true;
         }
 
+        if(notebookMotion.Enabled) {
+            panelDirty=true;
+            if(notebookFront!=null && notebookFront.Size==ClientSize) {
+                if(!PresentNotebookFlip()) UsePanelPaintFallback();
+                return;
+            }
+            FinishNotebookFlip();
+        }
+
         UpdateRecyclerFrame();
         var glyph=NotebookActive?Rectangle.Empty:SatelliteGlyphBounds();
         var drag=NotebookActive?Rectangle.Empty:MovingItemPixels();
@@ -263,7 +273,7 @@ sealed partial class Shelf
             panelDirty=false;
             using(var backdrop=Graphics.FromImage(panelBackdrop)) {
                 backdrop.Clear(Color.Transparent);
-                DrawPanel(backdrop,true,false);
+                DrawPanel(backdrop,true,false,notebookOpen);
             }
             dirty=ClientRectangle;
             g.DrawImageUnscaled(panelBackdrop,Point.Empty);
@@ -287,7 +297,7 @@ sealed partial class Shelf
         if(!glyph.IsEmpty) DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
         if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
     }
-    protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false); }
+    protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false,true,notebookOpen); }
     static void TextLine(Graphics g,string text,string face,float size,Color color,RectangleF bounds,StringAlignment align) {
         using(var font=new Font(face,size,FontStyle.Regular,GraphicsUnit.Pixel))
         using(var brush=new SolidBrush(color))
@@ -300,7 +310,7 @@ sealed partial class Shelf
         if(composed) face.Inflate(-ShadowInset,-ShadowInset);
         return face;
     }
-    void DrawPanelShadow(Graphics g,bool flipping) {
+    void DrawPanelShadow(Graphics g) {
         if(panelShadow==null || panelShadow.Size!=ClientSize) {
             if(panelShadow!=null) panelShadow.Dispose();
             panelShadow=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
@@ -311,24 +321,17 @@ sealed partial class Shelf
                 shadow.DrawImage(falloff,ClientRectangle);
             }
         }
-        if(flipping) { g.DrawImage(panelShadow,new RectangleF(0,0,Width/scale,Height/scale)); return; }
         var pixels=g.Save();
         g.ResetTransform();
         g.DrawImageUnscaled(panelShadow,Point.Empty);
         g.Restore(pixels);
     }
-    void DrawPanel(Graphics g,bool composed,bool drawEffects=true) {
+    void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
         var face=PanelFace(composed);
-        bool flipping=notebookMotion.Enabled;
-        if(flipping) {
-            float center=Center(face).X;
-            float width=Math.Max(.015f,(float)Math.Abs(Math.Cos(notebookFace*Math.PI)));
-            g.TranslateTransform(center,0); g.ScaleTransform(width,1); g.TranslateTransform(-center,0);
-        }
-        if(composed) DrawPanelShadow(g,flipping);
+        if(composed) DrawPanelShadow(g);
         using(var outline=Rounded(face,8))
         using(var fill=new LinearGradientBrush(face,
             Color.FromArgb(composed?Blend(224,230):255,ThemeColor(0x282c32,0xf9fbfc)),
@@ -336,8 +339,8 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            if(notebookFace>=.5f) DrawNotebook(g,face,composed);
-            else DrawContents(g,HeaderCenter(face.Top),drawEffects || flipping);
+            if(showNotebook) DrawNotebook(g,face,composed);
+            else DrawContents(g,HeaderCenter(face.Top),drawEffects);
             DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);

@@ -14,13 +14,14 @@ sealed partial class Shelf
         public SatelliteTaskMode Mode { get; private set; }
         public DateTimeOffset End { get; private set; }
         public bool Running { get { return End!=default(DateTimeOffset) && !finished; } }
+        public bool Finished { get { return finished; } }
         DateTimeOffset start,deadline;
         int minutes;
         bool finished;
 
         public string DraftLabel {
             get {
-                if(Mode==SatelliteTaskMode.Timer) return minutes>0?minutes+" 分钟":"定时";
+                if(Mode==SatelliteTaskMode.Timer) return minutes>0?TimerLabel(minutes):"定时";
                 if(Mode==SatelliteTaskMode.Deadline)
                     return deadline==default(DateTimeOffset)?"今日截止":"截止 "+deadline.ToString("HH:mm",CultureInfo.InvariantCulture);
                 return null;
@@ -36,6 +37,25 @@ sealed partial class Shelf
         public void ChooseTimer(int duration) {
             Mode=SatelliteTaskMode.Timer;
             minutes=duration;
+        }
+        public string TimerEntry {
+            get { return minutes>0?minutes.ToString(CultureInfo.InvariantCulture):""; }
+        }
+        static string TimerLabel(int minutes) {
+            if(minutes<24*60) return minutes.ToString(CultureInfo.InvariantCulture)+" 分钟";
+            return string.Format(CultureInfo.InvariantCulture,"{0}天 {1}时",minutes/(24*60),minutes/60%24);
+        }
+        public static bool TryParseDuration(string text,out int duration) {
+            string input=text.Trim().Replace('：',':');
+            if(int.TryParse(input,NumberStyles.None,CultureInfo.InvariantCulture,out duration)) return duration>0;
+            var parts=input.Split(':');
+            int hours,minutes;
+            if(parts.Length!=2 || !int.TryParse(parts[0],NumberStyles.None,CultureInfo.InvariantCulture,out hours) ||
+                !int.TryParse(parts[1],NumberStyles.None,CultureInfo.InvariantCulture,out minutes) || minutes>=60) return false;
+            long total=hours*60L+minutes;
+            if(total<=0 || total>int.MaxValue) return false;
+            duration=(int)total;
+            return true;
         }
         public string ChooseDeadline(string text,DateTimeOffset now,TimeZoneInfo zone) {
             DateTimeOffset selected;
@@ -71,9 +91,10 @@ sealed partial class Shelf
             if(Mode==SatelliteTaskMode.Reminder) return SatelliteLook.StatusText;
             if(Mode==SatelliteTaskMode.Deadline)
                 return finished?"已到截止时间":Running?"截止 "+End.ToString("HH:mm",CultureInfo.InvariantCulture):"设置今日截止";
-            if(finished) return "定时结束";
+            if(finished) return "定时已到期";
             if(!Running) return "选择定时时长";
-            var left=(int)Math.Ceiling(Math.Max(0,(End-now).TotalSeconds));
+            long left=(long)Math.Ceiling(Math.Max(0,(End-now).TotalSeconds));
+            if(left>=86400) return "剩余 "+TimerLabel((int)(left/60));
             return string.Format(CultureInfo.InvariantCulture,"剩余 {0:00}:{1:00}",left/60,left%60);
         }
         public static string ValidateDeadline(string text,DateTimeOffset now,TimeZoneInfo zone,out DateTimeOffset end) {
@@ -156,6 +177,7 @@ sealed partial class Shelf
     sealed class SatelliteScheduleEditor : Form
     {
         const int LogicalWidth=216;
+        const float DeadlineRow=35, DurationRow=70;
         static readonly int[] Minutes={30,90,120};
         readonly Shelf shelf;
         readonly Color tone;
@@ -190,12 +212,12 @@ sealed partial class Shelf
             title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
             hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
             time.BorderStyle=BorderStyle.None; time.Font=clock; time.TextAlign=HorizontalAlignment.Center;
-            time.AccessibleName="今日截止时间，24 小时制"; time.ImeMode=ImeMode.Disable;
-            time.MaxLength=16; time.TabIndex=0;
+            time.ImeMode=ImeMode.Disable;
+            time.MaxLength=16;
             time.GotFocus+=delegate { Invalidate(); };
             time.LostFocus+=delegate { Invalidate(); };
             time.TextChanged+=delegate { if(error) DisplayHint(null); };
-            confirm.Text="确定"; confirm.TabIndex=1; confirm.Click+=delegate { SubmitDeadline(); };
+            confirm.Text="确定"; confirm.Click+=delegate { Submit(); };
             Controls.AddRange(new Control[]{title,hint,time,confirm});
             for(int i=0;i<Minutes.Length;i++) {
                 int duration=Minutes[i];
@@ -216,50 +238,65 @@ sealed partial class Shelf
         Rectangle Row(float x,float y,float w,float h) {
             return Rectangle.FromLTRB(Pixels(x),Pixels(y),Pixels(x+w),Pixels(y+h));
         }
+        bool Deadline { get { return mode==SatelliteTaskMode.Deadline; } }
+        float EditRow { get { return Deadline?DeadlineRow:DurationRow; } }
         void DisplayHint(string failure) {
             error=failure!=null;
-            hint.Text=failure??"24 小时制  ·  仅限今天";
+            hint.Text=failure??(Deadline?"24 小时制  ·  仅限今天":"自定义时长  ·  分钟或 时:分");
             time.AccessibleDescription=failure;
             ApplyTheme();
         }
-        void SubmitDeadline() {
-            if(!open || mode!=SatelliteTaskMode.Deadline) return;
-            string failure=setDeadline(time.Text);
-            if(failure!=null) ShowError(failure);
+        void Submit() {
+            if(!open) return;
+            if(Deadline) {
+                string failure=setDeadline(time.Text);
+                if(failure!=null) ShowError(failure);
+                return;
+            }
+            int duration;
+            if(!SatelliteSchedule.TryParseDuration(time.Text,out duration)) {
+                ShowError("请输入有效时长，如 75 或 1:15");
+                return;
+            }
+            if(duration>(DateTimeOffset.MaxValue-DateTimeOffset.UtcNow).TotalMinutes) {
+                ShowError("时长超出支持范围");
+                return;
+            }
+            selectTimer(duration);
         }
         public void ShowError(string failure) {
             DisplayHint(failure); time.Focus();
         }
         public void Open(Form owner,SatelliteSchedule schedule,RectangleF anchor) {
-            var next=schedule.Mode==SatelliteTaskMode.Reminder?SatelliteTaskMode.Timer:schedule.Mode;
-            string selected=next==SatelliteTaskMode.Deadline?schedule.DeadlineEntry(DateTimeOffset.Now):null;
             bool wasOpen=Visible;
-            bool deadline=next==SatelliteTaskMode.Deadline;
-            open=true; mode=next;
+            open=true;
+            mode=schedule.Mode==SatelliteTaskMode.Reminder?SatelliteTaskMode.Timer:schedule.Mode;
+            bool deadline=Deadline;
+            string selected=deadline?schedule.DeadlineEntry(DateTimeOffset.Now):schedule.TimerEntry;
             SuspendLayout();
-            ClientSize=new Size(Pixels(LogicalWidth),Pixels(deadline?98:76));
+            ClientSize=new Size(Pixels(LogicalWidth),Pixels(deadline?98:133));
             var border=new RectangleF(0,0,ClientSize.Width,ClientSize.Height);
             using(var shape=Rounded(border,10*scale)) Region=new Region(shape);
             title.Text=deadline?"今日截止":"定时任务";
             title.Bounds=Row(32,7,172,22);
-            hint.Bounds=Row(12,70,192,19);
-            var edit=Row(12,35,119,29);
+            hint.Bounds=Row(12,EditRow+35,192,19);
+            var edit=Row(12,EditRow,119,29);
             var height=time.PreferredHeight;
             time.Bounds=new Rectangle(edit.Left+Pixels(7),edit.Top+(edit.Height-height)/2,edit.Width-Pixels(14),height);
-            confirm.Bounds=Row(140,35,64,29);
-            if(deadline) {
-                time.Text=selected;
-                time.AccessibleDescription=null;
-                error=false;
-                hint.Text=selected.Length==0?"今天已无可选时间":"24 小时制  ·  仅限今天";
-            }
-            hint.Visible=time.Visible=confirm.Visible=deadline;
+            confirm.Bounds=Row(140,EditRow,64,29);
+            time.TabIndex=deadline?0:presets.Length;
+            confirm.TabIndex=time.TabIndex+1;
+            time.AccessibleName=deadline?"今日截止时间，24 小时制":"自定义时长，分钟数或小时冒号分钟";
+            error=false;
+            time.Text=selected;
+            DisplayHint(null);
+            if(deadline && selected.Length==0) hint.Text="今天已无可选时间";
             for(int i=0;i<presets.Length;i++) {
                 presets[i].Bounds=Row(12+i*66,34,60,29);
                 presets[i].Visible=!deadline;
             }
-            AcceptButton=deadline?confirm:null;
-            ActiveControl=deadline?(Control)time:presets[0];
+            AcceptButton=confirm;
+            ActiveControl=time;
             ResumeLayout(false);
             ApplyTheme();
             Follow(anchor);
@@ -267,7 +304,7 @@ sealed partial class Shelf
             from=wasOpen?Math.Min(Opacity,.72):.15;
             Opacity=animate?from:1;
             if(!wasOpen) Show(owner);
-            if(deadline) time.Select(time.TextLength,0);
+            time.Select(time.TextLength,0);
             if(animate) { elapsed.Restart(); frames.Start(); PaintEntrance(); }
             else { frames.Stop(); Location=resting; }
         }
@@ -278,7 +315,8 @@ sealed partial class Shelf
             int gap=Pixels(7);
             direction=bounds.Bottom+gap+Height<=work.Bottom?1:-1;
             int y=direction>0?bounds.Bottom+gap:bounds.Top-gap-Height;
-            resting=PositionInside(new Point(bounds.Left+Pixels(18),y),work,Size);
+            int x=(int)Math.Round(face.Left+(face.Width-Width)*.5f);
+            resting=PositionInside(new Point(x,y),work,Size);
             if(!frames.Enabled) Location=resting;
         }
         public void Dismiss(bool animate) {
@@ -331,8 +369,7 @@ sealed partial class Shelf
                     g.DrawLines(pen,new[]{new PointF(19.5f,14.5f),new PointF(19.5f,17.5f),new PointF(22,18.5f)});
                 }
             }
-            if(mode!=SatelliteTaskMode.Deadline) return;
-            using(var box=Rounded(new RectangleF(12,35,119,29),6))
+            using(var box=Rounded(new RectangleF(12,EditRow,119,29),6))
             using(var interior=new SolidBrush(fieldColor))
             using(var edge=new Pen(error?hint.ForeColor:time.Focused?accent:Color.FromArgb(65,shelf.Muted),1/scale)) {
                 g.FillPath(interior,box); g.DrawPath(edge,box);

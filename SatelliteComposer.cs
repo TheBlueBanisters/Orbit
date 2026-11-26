@@ -833,8 +833,6 @@ sealed partial class Shelf
         readonly CapsuleLayer layer;
         Action<bool> arrived;
         bool fineTimer;
-        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
-        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
         public SatelliteFlight(Shelf shelf,SatelliteMotion mode,float zoom,RectangleF start,RectangleF end,Point origin,Color tone,Satellite item,
             Form destination,SatelliteComposer draft) {
@@ -960,7 +958,10 @@ sealed partial class Shelf
             var motion=(reminder==null?draftMotion:reminder.Motion).Fade(shellAlpha);
             SatelliteLook.PaintRimReflection(g,face,tone,daylight,motion);
             if(travel>0 && travel<1) PaintMeteor(g,core,anchor,flightFrom,flightTo,travel);
-            SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
+            if(reminder!=null && reminder.Expired) {
+                SatelliteLook.PaintWarningShell(g,face,daylight,shellAlpha,0);
+                SatelliteLook.PaintWarningMark(g,core,coreScale,daylight,1,0);
+            } else SatelliteLook.PaintCore(g,core,coreScale,tone,motion,daylight,orbitOpen);
             if(reminder!=null) reminder.PaintContents(g,face,contentAlpha);
             else if(mode==SatelliteMotion.Launch) draft.PaintEditor(g,face,contentAlpha);
             else if(draftFont!=null) {

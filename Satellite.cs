@@ -223,21 +223,25 @@ sealed partial class Shelf
     {
         readonly Shelf shelf;
         readonly string message;
-        readonly Timer frames=new Timer { Interval=33 };
+        const int ParkedFrameMs=33, ExpiryMotionMs=620;
+        readonly Timer frames=new Timer { Interval=ParkedFrameMs };
         readonly Timer openOnClick=new Timer { Interval=StarClickDelayMs };
         readonly Stopwatch orbit=new Stopwatch();
         readonly SatellitePressFeedback pressFeedback=new SatellitePressFeedback();
         readonly RecallTaps taps=new RecallTaps();
         readonly ToolTip anchorHelp=new ToolTip();
         readonly Stopwatch taskChange=new Stopwatch();
+        readonly Stopwatch expiryMotion=new Stopwatch();
+        Rectangle expiryWork;
         readonly SatelliteSchedule schedule;
         SatelliteScheduleEditor scheduleEditor;
-        SatelliteCursor starCursor;
+        SatelliteCursor starCursor,warningCursor;
         DeadlineRim deadlineRim;
         string status=SatelliteLook.StatusText,previousStatus;
         float rimFrom,rimTo,rimAmount;
         bool statusHover;
         public bool HasSchedule { get { return !recalling && schedule.Running; } }
+        public bool Expired { get { return schedule.Finished; } }
         Point down,windowStart;
         bool pressed,targetPressed,moved,anchorHover,recalling;
         bool landing;
@@ -263,8 +267,10 @@ sealed partial class Shelf
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
             TopMost=true; StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; DoubleBuffered=true;
             frames.Tick+=delegate {
+                if(ExpiryPhase>=1) StopExpiryMotion();
                 RefreshSurface();
-                if((!layer.Available || !orbit.IsRunning) && TaskEase>=1 && !pressFeedback.Active) frames.Stop();
+                if((Expired || !layer.Available || !orbit.IsRunning) && !expiryMotion.IsRunning &&
+                    TaskEase>=1 && !pressFeedback.Active) frames.Stop();
             };
             openOnClick.Tick+=delegate {
                 openOnClick.Stop();
@@ -385,6 +391,7 @@ sealed partial class Shelf
             if(recalling || landing || (e.Button!=MouseButtons.Left && e.Button!=MouseButtons.Right)) return;
             openOnClick.Stop();
             if(!OverAnchor(e.Location)) { if(e.Button==MouseButtons.Left) taps.Clear(); return; }
+            StopExpiryMotion();
             pressFeedback.Trigger(SystemInformation.IsMenuAnimationEnabled);
             if(!frames.Enabled) frames.Start();
             RefreshSurface();
@@ -407,10 +414,17 @@ sealed partial class Shelf
         void SetHover(bool anchor,bool task) {
             if(anchor==anchorHover && task==statusHover) return;
             anchorHover=anchor; statusHover=task;
-            if(anchor && starCursor==null) starCursor=new SatelliteCursor(Tone,zoom);
-            Cursor=anchor?starCursor.Pointer:task?Cursors.Hand:Cursors.Default;
+            Cursor=anchor?AnchorCursor():task?Cursors.Hand:Cursors.Default;
             anchorHelp.SetToolTip(this,anchor?"单击设置 · 右键切换 · 拖动 · 三连击回收":
                 task?"点击调整时间":null);
+        }
+        Cursor AnchorCursor() {
+            if(Expired) {
+                if(warningCursor==null) warningCursor=new SatelliteCursor(SatelliteLook.Palette[3],zoom);
+                return warningCursor.Pointer;
+            }
+            if(starCursor==null) starCursor=new SatelliteCursor(Tone,zoom);
+            return starCursor.Pointer;
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHover(false,false); }
         protected override void OnMouseCaptureChanged(EventArgs e) {
@@ -440,6 +454,7 @@ sealed partial class Shelf
         void CycleTask() {
             openOnClick.Stop(); taps.Clear(); anchorHelp.Hide(this);
             schedule.Next();
+            StopExpiryMotion();
             UpdateTaskDisplay(DateTimeOffset.Now,true);
             shelf.UpdateSatelliteScheduleTimer();
             if(schedule.Mode==SatelliteTaskMode.Reminder) DismissScheduleEditor(true);
@@ -467,13 +482,36 @@ sealed partial class Shelf
         }
         void StartSchedule(DateTimeOffset now) {
             schedule.Begin(now);
+            StopExpiryMotion();
             UpdateTaskDisplay(now,true);
             DismissScheduleEditor(true);
             shelf.UpdateSatelliteScheduleTimer();
         }
+        float ExpiryPhase {
+            get { return expiryMotion.IsRunning?Fraction(expiryMotion.ElapsedMilliseconds/(float)ExpiryMotionMs):1; }
+        }
+        void StartExpiryMotion() {
+            if(!SystemInformation.IsMenuAnimationEnabled) return;
+            expiryWork=Screen.FromRectangle(parkedBounds).WorkingArea;
+            expiryMotion.Restart();
+            frames.Interval=15;
+            if(!frames.Enabled) frames.Start();
+        }
+        void StopExpiryMotion() {
+            if(!expiryMotion.IsRunning) return;
+            expiryMotion.Reset();
+            frames.Interval=ParkedFrameMs;
+        }
+        Point DisplayPosition() {
+            if(!Expired || !expiryMotion.IsRunning || pressed) return parkedBounds.Location;
+            float phase=ExpiryPhase, falloff=1-phase;
+            int offset=(int)Math.Round(Math.Sin(phase*8*Math.PI)*9*zoom*falloff*falloff);
+            return PositionInside(new Point(parkedBounds.X+offset,parkedBounds.Y),expiryWork,parkedBounds.Size);
+        }
         public void CheckSchedule(DateTimeOffset now) {
             if(!HasSchedule) return;
             bool completed=schedule.Complete(now);
+            if(completed) StartExpiryMotion();
             UpdateTaskDisplay(now,completed);
             if(completed) shelf.Notify(message+" · "+status);
         }
@@ -491,7 +529,10 @@ sealed partial class Shelf
             }
             float amount=target>0?schedule.Remaining(now):rimAmount;
             if(next!=status || target!=rimTo || amount!=rimAmount) {
-                if(next!=status) AccessibleDescription=next;
+                if(next!=status) {
+                    AccessibleDescription=next;
+                    if(anchorHover) Cursor=AnchorCursor();
+                }
                 status=next; rimTo=target; rimAmount=amount;
                 RefreshSurface();
             }
@@ -499,6 +540,7 @@ sealed partial class Shelf
         void Recall() {
             if(recalling) return;
             recalling=true;
+            StopExpiryMotion();
             openOnClick.Stop();
             DismissScheduleEditor(false);
             shelf.UpdateSatelliteScheduleTimer();
@@ -520,7 +562,7 @@ sealed partial class Shelf
                 incoming=Fraction((t-.35f)/.65f);
                 point.Y+=3*(1-incoming);
             }
-            SatelliteLook.PaintStatus(g,point,status,Tone,opacity*incoming,shelf.daylight);
+            SatelliteLook.PaintStatus(g,point,status,Tone,opacity*incoming,shelf.daylight,Expired);
         }
         public void RefreshAppearance() {
             if(scheduleEditor!=null && scheduleEditor.Visible) scheduleEditor.ApplyTheme();
@@ -528,9 +570,16 @@ sealed partial class Shelf
         }
         public void RefreshSurface() {
             if(!Visible || IsDisposed || recalling || landing) return;
-            if(!layer.Available) { Invalidate(); return; }
-            // UpdateLayeredWindow moves the HWND without keeping WinForms' Location cache in sync.
-            if(!Present(parkedBounds.Location)) FallbackSurface();
+            var position=DisplayPosition();
+            if(!layer.Available) {
+                if(Location!=position) Location=position;
+                Invalidate();
+            } else if(!Present(position)) FallbackSurface();
+            if(Expired && scheduleEditor!=null && scheduleEditor.Visible) {
+                var anchor=FaceOnScreen;
+                anchor.Offset(position.X-parkedBounds.X,position.Y-parkedBounds.Y);
+                scheduleEditor.Follow(anchor);
+            }
         }
         bool Present(Point position,float orbitOpen=1) {
             var g=layer.Graphics;
@@ -543,14 +592,21 @@ sealed partial class Shelf
             SetWindowLong(Handle,-20,GetWindowLong(Handle,-20)&~Layered);
             Bounds=parkedBounds;
             UseRegion(); Invalidate();
-            if(TaskEase<1 || pressFeedback.Active) frames.Start();
+            if(expiryMotion.IsRunning || TaskEase<1 || pressFeedback.Active) frames.Start();
         }
         void PaintReminderContents(Graphics g,float orbitOpen=1) {
             var motion=Motion;
-            SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
-            float reveal=Mix(rimFrom,rimTo,TaskEase);
-            deadlineRim.Paint(g,Tone,shelf.daylight,rimAmount*reveal,reveal);
-            SatelliteLook.PaintCore(g,SatelliteLook.CoreCenter(face),1,Tone,motion,shelf.daylight,orbitOpen);
+            var core=SatelliteLook.CoreCenter(face);
+            if(Expired) {
+                float flash=Math.Max(1-Smooth(ExpiryPhase),motion.Heartbeat*.6f);
+                SatelliteLook.PaintWarningShell(g,face,shelf.daylight,1,flash);
+                SatelliteLook.PaintWarningMark(g,core,1,shelf.daylight,1,flash);
+            } else {
+                SatelliteLook.PaintRimReflection(g,face,Tone,shelf.daylight,motion);
+                float reveal=Mix(rimFrom,rimTo,TaskEase);
+                deadlineRim.Paint(g,Tone,shelf.daylight,rimAmount*reveal,reveal);
+                SatelliteLook.PaintCore(g,core,1,Tone,motion,shelf.daylight,orbitOpen);
+            }
             PaintContents(g,face,1);
         }
         protected override void OnPaint(PaintEventArgs e) {
@@ -562,7 +618,9 @@ sealed partial class Shelf
             if(disposing) {
                 openOnClick.Dispose(); frames.Dispose(); anchorHelp.Dispose();
                 if(scheduleEditor!=null) scheduleEditor.Dispose();
-                if(starCursor!=null) { Cursor=Cursors.Default; starCursor.Dispose(); }
+                Cursor=Cursors.Default;
+                if(starCursor!=null) starCursor.Dispose();
+                if(warningCursor!=null) warningCursor.Dispose();
                 if(deadlineRim!=null) deadlineRim.Dispose();
                 if(layer!=null) layer.Dispose();
                 if(backdrop!=null) backdrop.Dispose();
