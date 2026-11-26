@@ -56,10 +56,10 @@ sealed partial class Shelf
         public static Color StatusInk(Color tone,float daylight) {
             return Tint(tone,DayStatusPalette[PaletteIndex(tone)],daylight);
         }
-        public static Color FieldColor(float daylight) {
-            return Tint(Color.FromArgb(31,39,49),Color.FromArgb(225,234,241),daylight);
+        public static Color EditorBackground(float daylight) {
+            return Tint(Color.FromArgb(34,42,53),Color.FromArgb(236,244,249),daylight);
         }
-        public static Color CueInk(float daylight) { return Tint(TitleInk(daylight),FieldColor(daylight),.30f); }
+        public static Color CueInk(float daylight) { return Tint(TitleInk(daylight),EditorBackground(daylight),.30f); }
         public static Color ConfirmColor(Color tone,float daylight,bool enabled) {
             return enabled?Tint(tone,DayStatusPalette[PaletteIndex(tone)],daylight):
                 Tint(Color.FromArgb(60,73,84),Color.FromArgb(204,218,227),daylight);
@@ -178,7 +178,7 @@ sealed partial class Shelf
             } else using(var disc=new SolidBrush(Tint(Color.FromArgb(34,40,47),Color.FromArgb(230,239,244),daylight)))
                 g.FillEllipse(disc,-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
             float gap=360*GapRatio;
-            using(var glint=halo?new Pen(Alpha(Tint(OrbitColor(tone),Color.White,.36f),.91f),.7f) {
+            using(var glint=halo && daylight<1?new Pen(Alpha(Tint(OrbitColor(tone),Color.White,.36f),.91f*(1-daylight)),.7f) {
                 StartCap=LineCap.Round,EndCap=LineCap.Round
             }:null) {
                 for(int i=0;i<RingLayers;i++) {
@@ -187,6 +187,7 @@ sealed partial class Shelf
                     float initial=33+i*118;
                     float drift=(float)(seconds*RotationSpeed*(1+i*LayerSpeedDelta))*(i%2==0?1:-1);
                     float thickness=halo?(i%2==1?1.8f:1.2f):(i%2==1?2.3f:1.4f);
+                    thickness+=.45f*daylight;
                     float start=initial+drift+gap/2;
                     using(var ring=new Pen(Alpha(rings,i==RingLayers-1?.71f:.91f),thickness) {
                         StartCap=LineCap.Round,EndCap=LineCap.Round
@@ -210,16 +211,17 @@ sealed partial class Shelf
             var result=new Bitmap(pixels,pixels,PixelFormat.Format32bppPArgb);
             var light=OrbitColor(tone);
             var dial=day?StatusInk(tone,1):tone;
-            var discTop=day?Tint(Color.FromArgb(246,250,253),tone,.23f):Tint(Color.FromArgb(34,40,47),tone,.22f);
-            var discBottom=day?Tint(Color.FromArgb(221,231,240),tone,.21f):Color.FromArgb(24,31,39);
+            var discTop=day?Tint(Color.FromArgb(242,248,252),tone,.12f):Tint(Color.FromArgb(34,40,47),tone,.22f);
+            var discBottom=day?Tint(Color.FromArgb(231,240,246),tone,.11f):Color.FromArgb(24,31,39);
             using(var g=Graphics.FromImage(result)) {
                 Setup(g,resolution);
                 g.TranslateTransform(extent,extent);
                 var disc=new RectangleF(-TargetRadius,-TargetRadius,TargetRadius*2,TargetRadius*2);
                 using(var background=new LinearGradientBrush(disc,discTop,discBottom,LinearGradientMode.ForwardDiagonal))
                     g.FillEllipse(background,disc);
-                using(var boundary=new Pen(Alpha(dial,.42f),.7f))
-                    g.DrawEllipse(boundary,disc.X+.5f,disc.Y+.5f,disc.Width-1,disc.Height-1);
+                if(!day)
+                    using(var boundary=new Pen(Alpha(dial,.42f),.7f))
+                        g.DrawEllipse(boundary,disc.X+.5f,disc.Y+.5f,disc.Width-1,disc.Height-1);
                 using(var tick=new Pen(Alpha(dial,.42f),.65f)) {
                     for(int i=0;i<24;i++) {
                         double a=i*Math.PI/12;
@@ -227,12 +229,13 @@ sealed partial class Shelf
                         g.DrawLine(tick,inside*x,inside*y,25.2f*x,25.2f*y);
                     }
                 }
-                using(var path=new GraphicsPath()) {
-                    path.AddEllipse(-10,-10,20,20);
-                    using(var lightFalloff=new PathGradientBrush(path) {
-                        CenterColor=Alpha(day?dial:light,day?.27f:.46f),SurroundColors=new[]{Alpha(light,0)}
-                    }) g.FillPath(lightFalloff,path);
-                }
+                if(!day)
+                    using(var path=new GraphicsPath()) {
+                        path.AddEllipse(-10,-10,20,20);
+                        using(var lightFalloff=new PathGradientBrush(path) {
+                            CenterColor=Alpha(light,.46f),SurroundColors=new[]{Alpha(light,0)}
+                        }) g.FillPath(lightFalloff,path);
+                    }
                 using(var nucleus=new LinearGradientBrush(new RectangleF(-5,-5,10,10),
                     day?Tint(tone,Color.White,.14f):CoreDotColor(tone),day?Tint(dial,tone,.48f):Tint(tone,light,.53f),
                     LinearGradientMode.ForwardDiagonal)) g.FillEllipse(nucleus,-5,-5,10,10);
@@ -265,7 +268,9 @@ sealed partial class Shelf
             float haloWidth=9.6f*widthScale;
             var ink=OrbitColor(tone);
             var shine=Color.FromArgb((ink.R*4+255)/5,(ink.G*4+255)/5,(ink.B*4+255)/5);
-            var rail=Tint(StatusInk(tone,1),ink,.12f);
+            var bandBase=Tint(ink,Tint(StatusInk(tone,1),tone,.42f),daylight);
+            var bandLight=Tint(shine,Tint(tone,ink,.6f),daylight);
+            float glowOpacity=opacity*(1-daylight);
 
             // The projection onto the light direction in ellipse space is cos(angle - phase).
             // One gradient covers the whole orbit, including both tips and all of the stroke widths.
@@ -284,16 +289,19 @@ sealed partial class Shelf
                 blend.Factors[i]=light*light*Mix(.55f,1,light);
             }
 
-            using(var haze=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.008f*opacity),Alpha(ink,.029f*opacity),haloWidth))
-            using(var outer=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.014f*opacity),Alpha(ink,.061f*opacity),7.8f*widthScale))
-            using(var inner=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.028f*opacity),Alpha(ink,.115f*opacity),6*widthScale))
-            using(var glow=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.046f*opacity),Alpha(ink,.174f*opacity),4.3f*widthScale))
-            using(var lip=daylight>0?new Pen(Alpha(rail,.49f*daylight*opacity),(OrbitWidth+.85f)*widthScale):null)
-            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(Tint(ink,rail,daylight*.57f),.39f*opacity),
-                Alpha(shine,.97f*opacity),OrbitWidth*widthScale))
-            using(var highlight=halo?OrbitPen(gradientBounds,gradientAngle,blend,Alpha(ink,.025f*opacity),
-                Alpha(Tint(shine,Color.White,.62f),.93f*opacity),.8f*widthScale):null) {
-                var strokes=new[] { haze,outer,inner,glow,lip,band,highlight };
+            using(var haze=glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
+                Alpha(ink,.008f*glowOpacity),Alpha(ink,.029f*glowOpacity),haloWidth):null)
+            using(var outer=glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
+                Alpha(ink,.014f*glowOpacity),Alpha(ink,.061f*glowOpacity),7.8f*widthScale):null)
+            using(var inner=glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
+                Alpha(ink,.028f*glowOpacity),Alpha(ink,.115f*glowOpacity),6*widthScale):null)
+            using(var glow=glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
+                Alpha(ink,.046f*glowOpacity),Alpha(ink,.174f*glowOpacity),4.3f*widthScale):null)
+            using(var band=OrbitPen(gradientBounds,gradientAngle,blend,Alpha(bandBase,Mix(.39f,.84f,daylight)*opacity),
+                Alpha(bandLight,.97f*opacity),(OrbitWidth+.68f*daylight)*widthScale))
+            using(var highlight=halo && glowOpacity>0?OrbitPen(gradientBounds,gradientAngle,blend,
+                Alpha(ink,.025f*glowOpacity),Alpha(Tint(shine,Color.White,.62f),.93f*glowOpacity),.8f*widthScale):null) {
+                var strokes=new[] { haze,outer,inner,glow,band,highlight };
                 PaintOrbitHalf(g,ring,180,strokes);
                 PaintTarget(g,tone,seconds,halo,daylight);
                 PaintOrbitHalf(g,ring,0,strokes);

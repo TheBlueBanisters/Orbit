@@ -11,7 +11,7 @@ sealed partial class Shelf
     sealed class SatelliteComposer : Form
     {
         readonly Shelf shelf;
-        readonly TextBox input;
+        readonly ReminderInput input;
         readonly ConfirmButton confirm;
         Font inputFont;
         readonly ToolTip hints=new ToolTip();
@@ -19,7 +19,6 @@ sealed partial class Shelf
         readonly Timer frames=new Timer { Interval=33 };
         readonly RectangleF face;
         readonly Rectangle inputMask;
-        readonly RectangleF inputField;
         ComposerUnderlay underlay;
         readonly RecallTaps taps=new RecallTaps();
         bool submitting;
@@ -53,8 +52,6 @@ sealed partial class Shelf
                 Px(titleTop+SatelliteLook.TitleLineHeight/2)-input.PreferredHeight/2,
                 Px(SatelliteLook.ConfirmBox(face).Left-SatelliteLook.TextStart-9),input.PreferredHeight);
             inputMask=input.Bounds;
-            inputField=new RectangleF(input.Left/Zoom,input.Top/Zoom,input.Width/Zoom,input.Height/Zoom);
-            inputField.Inflate(4,2);
             input.GotFocus+=delegate { RefreshAppearance(); };
             input.LostFocus+=delegate { RefreshAppearance(); };
             confirm=new ConfirmButton(this) { Text="确认",AccessibleName="确认提醒",TabIndex=1,Enabled=false };
@@ -83,7 +80,9 @@ sealed partial class Shelf
                 MoveStar();
                 UpdateControlColors();
                 if(underlay==null) Invalidate(new Rectangle(0,0,Px(SatelliteLook.TextStart-4),Height));
-                else if(!underlay.Present(Seconds)) UseFallback();
+                else if(orbit.IsRunning || dragging || input.NeedsFrame) {
+                    if(!underlay.Present(Seconds)) UseFallback();
+                }
             };
         }
         int Px(float value) { return (int)Math.Round(value*Zoom); }
@@ -107,8 +106,8 @@ sealed partial class Shelf
             float daylight=shelf.daylight;
             if(controlDaylight==daylight) return;
             controlDaylight=daylight;
-            input.BackColor=BackColor=SatelliteLook.FieldColor(daylight);
-            input.ForeColor=SatelliteLook.TitleInk(daylight);
+            BackColor=SatelliteLook.EditorBackground(daylight);
+            if(!input.IsInline) input.SetInline(false);
             confirm.Invalidate();
         }
         public void RefreshAppearance() {
@@ -126,7 +125,9 @@ sealed partial class Shelf
             if(IsDisposed) return;
             UpdateControlColors();
             if(underlay!=null && underlay.Open()) {
-                // The text input remains native for IME and selection. Its pixels sit inside a solid inset field.
+                // Keep the native controls in the input path. The underlay paints the visible editor.
+                Opacity=1d/255;
+                input.SetInline(true);
                 var mask=new Region(inputMask);
                 var check=confirm.Bounds;
                 check.Inflate(-Px(2),-Px(2));
@@ -136,11 +137,15 @@ sealed partial class Shelf
                 }
                 Region=mask;
             } else UseFallback();
-            if(SystemInformation.IsMenuAnimationEnabled) { orbit.Start(); frames.Start(); }
+            if(SystemInformation.IsMenuAnimationEnabled) orbit.Start();
+            if(underlay!=null || orbit.IsRunning) frames.Start();
             ActiveControl=input; Show(); Activate(); input.Focus();
         }
         void UseFallback() {
             if(underlay!=null) { underlay.Dispose(); underlay=null; }
+            input.SetInline(false);
+            Opacity=1;
+            if(!orbit.IsRunning && !dragging) frames.Stop();
             var old=Region;
             using(var path=Rounded(new RectangleF(0,0,Width,Height),SatelliteLook.Radius*Zoom))
                 Region=new Region(path);
@@ -175,7 +180,7 @@ sealed partial class Shelf
         void StopDrag() {
             if(!dragging) return;
             dragging=false;
-            if(!orbit.IsRunning) frames.Stop();
+            if(!orbit.IsRunning && underlay==null) frames.Stop();
             if(Visible && !submitting) { Activate(); input.Focus(); }
         }
         void MoveStar() {
@@ -229,17 +234,12 @@ sealed partial class Shelf
         public void PaintEditor(Graphics g,RectangleF face,float opacity) {
             if(opacity<=0) return;
             float daylight=shelf.daylight;
-            var field=inputField;
-            field.Offset(face.Left-this.face.Left,face.Top-this.face.Top);
-            using(var path=Rounded(field,5))
-            using(var fill=new SolidBrush(Alpha(SatelliteLook.FieldColor(daylight),opacity)))
-            using(var edge=new Pen(Alpha(SatelliteLook.StatusInk(Tone,daylight),(input.Focused?.36f:.17f)*opacity),.7f)) {
-                g.FillPath(fill,path);
-                g.DrawPath(edge,path);
+            if(underlay!=null) {
+                var textOrigin=new PointF(input.Left/Zoom+face.Left-this.face.Left,input.Top/Zoom+face.Top-this.face.Top);
+                input.PaintInline(g,textOrigin,Zoom,opacity);
             }
             float titleBottom=SatelliteLook.TopOfText(face,SatelliteLook.TitleLineHeight)+SatelliteLook.TitleLineHeight;
-            float captionY=Math.Max(titleBottom+SatelliteLook.LineGap,field.Bottom+1);
-            SatelliteLook.PaintStatus(g,new PointF(face.Left+SatelliteLook.TextStart+1,captionY),
+            SatelliteLook.PaintStatus(g,new PointF(face.Left+SatelliteLook.TextStart+1,titleBottom+SatelliteLook.LineGap),
                 Tone,opacity,daylight);
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
@@ -256,17 +256,131 @@ sealed partial class Shelf
         }
         sealed class ReminderInput : TextBox
         {
+            const string Cue="输入提醒";
+            const int PrintClient=0x0318,PaintMessage=0x000f,ImeStart=0x010d,ImeEnd=0x010e,ImeComposition=0x010f;
+            static readonly Color MaskBackground=Color.Magenta;
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+            static extern IntPtr SendMessage(IntPtr window,int message,IntPtr param,IntPtr flags);
+            [DllImport("user32.dll")] static extern uint GetCaretBlinkTime();
+            [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
+            [StructLayout(LayoutKind.Sequential)]
+            struct GuiThreadInfo {
+                public int Size,Flags;
+                public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,CaretWindow;
+                public Edges Caret;
+            }
+
             readonly Shelf shelf;
-            bool composing;
+            readonly Stopwatch caretClock=Stopwatch.StartNew();
+            readonly uint caretBlinkTime=GetCaretBlinkTime();
+            Bitmap glyphs;
+            int[] pixels;
+            Color glyphInk;
+            bool composing,dirty=true,caretPainted;
+
             public ReminderInput(Shelf shelf) { this.shelf=shelf; }
+            public bool IsInline { get; private set; }
+            public bool NeedsFrame { get { return dirty || caretPainted!=ShowCaretNow; } }
+            bool ShowCaretNow {
+                get {
+                    return Focused && (caretBlinkTime==0 || caretBlinkTime==uint.MaxValue ||
+                        caretClock.ElapsedMilliseconds/caretBlinkTime%2==0);
+                }
+            }
+            public void SetInline(bool inline) {
+                IsInline=inline;
+                BackColor=inline?MaskBackground:SatelliteLook.EditorBackground(shelf.daylight);
+                ForeColor=inline?Color.Black:SatelliteLook.TitleInk(shelf.daylight);
+                dirty=true;
+            }
+            protected override void OnTextChanged(EventArgs e) {
+                dirty=true; caretClock.Restart();
+                base.OnTextChanged(e);
+            }
             protected override void WndProc(ref Message m) {
-                if(m.Msg==0x010d) { composing=true; Invalidate(); } // WM_IME_STARTCOMPOSITION
+                if(m.Msg==ImeStart) composing=true;
                 base.WndProc(ref m);
-                if(m.Msg==0x010e) { composing=false; Invalidate(); } // WM_IME_ENDCOMPOSITION
-                if(m.Msg!=0x000f || composing || TextLength!=0) return;
+                switch(m.Msg) {
+                    case ImeEnd:
+                        composing=false;
+                        Invalidate();
+                        goto case ImeComposition;
+                    case ImeStart: case ImeComposition: case 0x0100: case 0x0201: case 0x0202:
+                    case 0x0007: case 0x0008:
+                        caretClock.Restart(); dirty=true;
+                        break;
+                    case PaintMessage: case 0x00b1: case 0x0114:
+                        dirty=true;
+                        break;
+                }
+                if(m.Msg!=PaintMessage || IsInline || composing || TextLength!=0) return;
                 using(var g=Graphics.FromHwnd(Handle))
-                    TextRenderer.DrawText(g,"输入提醒",Font,ClientRectangle,SatelliteLook.CueInk(shelf.daylight),
+                    TextRenderer.DrawText(g,Cue,Font,ClientRectangle,SatelliteLook.CueInk(shelf.daylight),
                         TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+            }
+            public void PaintInline(Graphics g,PointF origin,float zoom,float opacity) {
+                var state=g.Save();
+                try {
+                    g.TranslateTransform(origin.X,origin.Y);
+                    g.ScaleTransform(1/zoom,1/zoom);
+                    if(TextLength==0 && !composing) {
+                        using(var ink=new SolidBrush(Alpha(SatelliteLook.CueInk(shelf.daylight),opacity)))
+                        using(var layout=new StringFormat(StringFormatFlags.NoWrap) { LineAlignment=StringAlignment.Center })
+                            g.DrawString(Cue,Font,ink,ClientRectangle,layout);
+                        dirty=false;
+                    } else if(IsInline && IsHandleCreated && ClientSize.Width>0 && ClientSize.Height>0) {
+                        UpdateGlyphs();
+                        g.DrawImageUnscaled(glyphs,Point.Empty);
+                    }
+                    caretPainted=ShowCaretNow;
+                    if(caretPainted && IsInline) PaintCaret(g);
+                } finally { g.Restore(state); }
+            }
+            void PaintCaret(Graphics g) {
+                var info=new GuiThreadInfo { Size=Marshal.SizeOf(typeof(GuiThreadInfo)) };
+                if(!GetGUIThreadInfo(0,ref info) || info.CaretWindow!=Handle) return;
+                var bounds=Rectangle.Intersect(ClientRectangle,new Rectangle(info.Caret.Left,info.Caret.Top,
+                    Math.Max(1,info.Caret.Right-info.Caret.Left),info.Caret.Bottom-info.Caret.Top));
+                if(bounds.IsEmpty) return;
+                using(var ink=new SolidBrush(SatelliteLook.TitleInk(shelf.daylight))) g.FillRectangle(ink,bounds);
+            }
+            void UpdateGlyphs() {
+                var ink=SatelliteLook.TitleInk(shelf.daylight);
+                if(glyphs==null || glyphs.Size!=ClientSize) {
+                    if(glyphs!=null) glyphs.Dispose();
+                    glyphs=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppPArgb);
+                    pixels=new int[glyphs.Width*glyphs.Height];
+                    dirty=true;
+                }
+                if(!dirty && glyphInk==ink) return;
+                using(var g=Graphics.FromImage(glyphs)) {
+                    g.Clear(MaskBackground);
+                    var dc=g.GetHdc();
+                    try { SendMessage(Handle,PrintClient,dc,new IntPtr(0x0c)); }
+                    finally { g.ReleaseHdc(dc); }
+                }
+                var bits=glyphs.LockBits(ClientRectangle,ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+                try {
+                    Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
+                    for(int i=0;i<pixels.Length;i++) {
+                        int pixel=pixels[i];
+                        if((pixel&0x00ff00)!=0) {
+                            // Native selection colors are opaque and may contain colors outside the text mask.
+                            pixels[i]=pixel|unchecked((int)0xff000000);
+                        } else {
+                            // The black glyph attenuates the magenta background. Average subpixels into neutral coverage.
+                            int red=(pixel>>16)&255,blue=pixel&255;
+                            int alpha=255-(red+blue+1)/2;
+                            pixels[i]=(alpha<<24)|((ink.R*alpha/255)<<16)|((ink.G*alpha/255)<<8)|(ink.B*alpha/255);
+                        }
+                    }
+                    Marshal.Copy(pixels,0,bits.Scan0,pixels.Length);
+                } finally { glyphs.UnlockBits(bits); }
+                glyphInk=ink; dirty=false;
+            }
+            protected override void Dispose(bool disposing) {
+                if(disposing && glyphs!=null) glyphs.Dispose();
+                base.Dispose(disposing);
             }
         }
         sealed class ComposerUnderlay : Form
@@ -378,7 +492,7 @@ sealed partial class Shelf
             }
             protected override void OnPaint(PaintEventArgs e) {
                 var g=e.Graphics;
-                g.Clear(SatelliteLook.FieldColor(owner.shelf.daylight));
+                g.Clear(SatelliteLook.EditorBackground(owner.shelf.daylight));
                 SatelliteLook.Setup(g,owner.Zoom);
                 PaintCheck(g,new PointF(Width/(2*owner.Zoom),Height/(2*owner.Zoom)),1);
             }
