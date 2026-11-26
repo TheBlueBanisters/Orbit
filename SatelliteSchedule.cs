@@ -201,7 +201,7 @@ sealed partial class Shelf
     {
         const int LogicalWidth=306, ContentInset=4, PanelCorner=13;
         const float PanelOpacity=.90f;
-        const int RetractionMs=210;
+        const int RetractionMs=210, PaletteChangeMs=285;
         const float DeadlineRow=14, DurationRow=36, ControlHeight=24;
         const float FieldX=176, FieldWidth=70, ConfirmX=253, ConfirmWidth=41;
         const float PresetX=117, PresetWidth=56, PresetPitch=61;
@@ -245,7 +245,7 @@ sealed partial class Shelf
             title.Font=heading; title.TextAlign=ContentAlignment.MiddleLeft; title.TabStop=false;
             hint.TextAlign=ContentAlignment.MiddleLeft; hint.TabStop=false; hint.AutoEllipsis=true;
             outcomeLabel.Font=outcomeFont; outcomeLabel.TextAlign=ContentAlignment.MiddleRight; outcomeLabel.TabStop=false;
-            outcomeLabel.AccessibleName=toggleOutcome==null?"到期方式":"到期方式，右键切换";
+            outcomeLabel.AccessibleName="到期方式，右键切换";
             time.TextAlign=HorizontalAlignment.Center;
             time.AccessibleName="自定义时长，分钟数或小时冒号分钟";
             time.MaxLength=16;
@@ -285,7 +285,7 @@ sealed partial class Shelf
             get {
                 float target=outcome==SatelliteOutcome.Completion?1:0;
                 if(!paletteChange.IsRunning) return target;
-                float t=Fraction(paletteChange.ElapsedMilliseconds/(float)SatelliteOutcomeHint.SweepMs);
+                float t=Fraction(paletteChange.ElapsedMilliseconds/(float)PaletteChangeMs);
                 return Mix(paletteFrom,target,Smooth(t));
             }
         }
@@ -316,7 +316,7 @@ sealed partial class Shelf
             error=failure!=null;
             hint.Bounds=Deadline?Row(31,27,error?FieldX-36:72,17):
                 Row(15,EditRow,error?FieldX-21:84,ControlHeight);
-            outcomeLabel.Visible=!error;
+            outcomeLabel.Visible=toggleOutcome!=null && !error;
             hint.Text=failure??(Deadline?"24 小时制":"自定义时长");
             TimeField.AccessibleDescription=failure;
             ApplyTheme();
@@ -488,7 +488,7 @@ sealed partial class Shelf
         void AdvanceFrame() {
             if(retracted!=null) { AdvanceRetraction(); return; }
             if(paletteChange.IsRunning) {
-                if(paletteChange.ElapsedMilliseconds>=SatelliteOutcomeHint.SweepMs) paletteChange.Reset();
+                if(paletteChange.ElapsedMilliseconds>=PaletteChangeMs) paletteChange.Reset();
                 UpdateColors();
             }
             if(entrance.IsRunning) {

@@ -20,7 +20,6 @@ sealed partial class Shelf
         readonly SatellitePressFeedback pressFeedback=new SatellitePressFeedback();
         readonly SatelliteSchedule schedule=new SatelliteSchedule();
         readonly Stopwatch scheduleChange=new Stopwatch();
-        readonly SatelliteOutcomeHint outcomeHint=new SatelliteOutcomeHint();
         readonly SatelliteNucleusMorph nucleusMorph=new SatelliteNucleusMorph();
         SatelliteScheduleEditor scheduleEditor;
         string scheduleMark,previousScheduleMark;
@@ -100,7 +99,6 @@ sealed partial class Shelf
             AcceptButton=confirm;
             UpdateControlColors();
             frames.Tick+=delegate {
-                outcomeHint.Advance();
                 nucleusMorph.Advance();
                 UpdateFrameRate();
                 MoveStar();
@@ -244,19 +242,19 @@ sealed partial class Shelf
             return IsDragPoint(bounds,p)?StarPointer:OverScheduleStatus(bounds,p)?Cursors.Hand:Cursors.Default;
         }
         void UpdateFrameRate() {
-            int interval=dragging || input.Focused || outcomeHint.Moving || nucleusMorph.Active?FocusedFrameMs:IdleFrameMs;
+            int interval=dragging || input.Focused || nucleusMorph.Active?FocusedFrameMs:IdleFrameMs;
             if(frames.Interval!=interval) frames.Interval=interval;
         }
         string ScheduleDetail { get { return scheduleMark==null?null:"· "+scheduleMark; } }
         bool HasTransientFeedback {
-            get { return pressFeedback.Active || ScheduleEase<1 || outcomeHint.Active || nucleusMorph.Active; }
+            get { return pressFeedback.Active || ScheduleEase<1 || nucleusMorph.Active; }
         }
         float ScheduleEase {
             get { return scheduleChange.IsRunning?Smooth(Fraction(scheduleChange.ElapsedMilliseconds/160f)):1; }
         }
         void CycleTask() {
             if(submitting || dragging) return;
-            outcomeHint.Reset(); taps.Clear();
+            taps.Clear();
             schedule.Next();
             UpdateScheduleMark();
             FlashStar();
@@ -267,8 +265,6 @@ sealed partial class Shelf
             if(submitting || dragging) return;
             schedule.ToggleOutcome();
             nucleusMorph.ChangeTo(SatelliteNucleusShape.FromSchedule(schedule));
-            outcomeHint.Show("· "+schedule.OutcomeLabel,ScheduleDetail);
-            AccessibleDescription=SatelliteLook.DraftStatusText+" · "+schedule.OutcomeLabel;
             if(scheduleEditor!=null) scheduleEditor.SetOutcome(schedule);
             paintedFeedback=true;
             UpdateFrameRate();
@@ -421,15 +417,13 @@ sealed partial class Shelf
             SatelliteLook.PaintStatus(g,status,SatelliteLook.DraftStatusText,Tone,opacity,daylight);
             var detail=new PointF(status.X+76,status.Y);
             float available=SatelliteLook.ConfirmBox(face).Left-detail.X;
-            if(!outcomeHint.Paint(g,detail,available,ScheduleDetail,Tone,opacity,daylight)) {
-                float ease=ScheduleEase;
-                if(previousScheduleMark!=null && ease<.55f)
-                    SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,
-                        opacity*(1-ease/.55f),daylight,false,true,available);
-                if(scheduleMark!=null)
-                    SatelliteLook.PaintStatus(g,detail,ScheduleDetail,Tone,
-                        opacity*Fraction((ease-.35f)/.65f),daylight,false,true,available);
-            }
+            float ease=ScheduleEase;
+            if(previousScheduleMark!=null && ease<.55f)
+                SatelliteLook.PaintStatus(g,detail,"· "+previousScheduleMark,Tone,
+                    opacity*(1-ease/.55f),daylight,false,true,available);
+            if(scheduleMark!=null)
+                SatelliteLook.PaintStatus(g,detail,ScheduleDetail,Tone,
+                    opacity*Fraction((ease-.35f)/.65f),daylight,false,true,available);
             var checkCenter=new PointF((confirm.Left+confirm.Width*.5f)/Zoom,(confirm.Top+confirm.Height*.5f)/Zoom);
             checkCenter.X+=face.Left-this.face.Left;
             checkCenter.Y+=face.Top-this.face.Top;
@@ -438,7 +432,7 @@ sealed partial class Shelf
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing) {
-                nucleusMorph.Dispose(); outcomeHint.Dispose(); frames.Dispose(); hints.Dispose();
+                nucleusMorph.Dispose(); frames.Dispose(); hints.Dispose();
                 if(scheduleEditor!=null && !scheduleEditor.IsDisposed) scheduleEditor.Dispose();
                 if(underlay!=null) underlay.Dispose();
                 if(starCursor!=null) starCursor.Dispose();

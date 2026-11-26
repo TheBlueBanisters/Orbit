@@ -2,10 +2,12 @@
 #include <shlobj.h>
 #include <exdisp.h>
 #include <shlguid.h>
+#include <propkey.h>
 #include <vector>
 #include <limits>
 #include <algorithm>
 #include <new>
+#include <memory>
 #include <wrl/client.h>
 #include <wrl/implements.h>
 #include <commoncontrols.h>
@@ -309,53 +311,135 @@ extern "C" __declspec(dllexport) int WINAPI CheckCorner(RECT panel, RECT work, i
     catch (...) { return E_FAIL; }
 }
 
-static HRESULT organizeDesktop(RECT panel, RECT work) {
-    ComPtr<IFolderView> view;
-    HWND list;
+static HRESULT openOrganizableDesktop(ComPtr<IFolderView>& view, HWND& list) {
     HRESULT hr=openDesktopView(view,list);
     if (FAILED(hr)) return hr;
     if (!IsWindowVisible(list)) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
-    if ((hr=view->GetAutoArrange())!=S_FALSE) return FAILED(hr) ? hr : S_FALSE;
+    hr=view->GetAutoArrange();
+    if (FAILED(hr)) return hr;
+    return hr==S_FALSE ? S_OK : S_FALSE;
+}
 
-    POINT origin{},step{};
-    if (!ClientToScreen(list,&origin)) return E_FAIL;
-    OffsetRect(&panel,-origin.x,-origin.y);
-    OffsetRect(&work,-origin.x,-origin.y);
-    const RECT reserved{panel.left-4,work.top,work.right,panel.bottom+4};
-    std::vector<DesktopItem> items;
-    if (FAILED(hr=readDesktopGrid(view.Get(),step,items))) return hr;
+class DesktopTypeOrder {
+    HWND host=nullptr;
+    ComPtr<IExplorerBrowser> browser;
+public:
+    ComPtr<IFolderView2> view;
 
-    std::vector<PCUITEMID_CHILD> ids;
-    std::vector<POINT> previous,targets;
-    std::vector<RECT> fixed;
-    for (const auto& item : items) {
-        if (PtInRect(&work,item.point)) {
-            ids.push_back(item.id);
-            previous.push_back(item.point);
-        } else {
-            fixed.push_back(footprint(item.point,step));
+    ~DesktopTypeOrder() {
+        view.Reset();
+        if (browser) browser->Destroy();
+        if (host) DestroyWindow(host);
+    }
+
+    HRESULT Open(bool descending) {
+        host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",nullptr,
+            WS_POPUP|WS_CLIPCHILDREN,0,0,640,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!host) return HRESULT_FROM_WIN32(GetLastError());
+        RECT area{0,0,640,480};
+        FOLDERSETTINGS settings{FVM_ICON,FWF_AUTOARRANGE|FWF_NOCLIENTEDGE};
+        ITEMIDLIST desktop{};
+        HRESULT hr;
+        // Ask a private Shell view for the same Type sort the Desktop menu uses.
+        if (FAILED(hr=CoCreateInstance(CLSID_ExplorerBrowser,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&browser))) ||
+            FAILED(hr=browser->Initialize(host,&area,&settings)) ||
+            FAILED(hr=browser->SetOptions(EBO_NOPERSISTVIEWSTATE|EBO_NOTRAVELLOG)) ||
+            FAILED(hr=browser->BrowseToIDList(&desktop,SBSP_ABSOLUTE)) ||
+            FAILED(hr=browser->GetCurrentView(IID_PPV_ARGS(&view)))) return hr;
+        SORTCOLUMN sort{PKEY_ItemType,descending?SORT_DESCENDING:SORT_ASCENDING};
+        return view->SetSortColumns(&sort,1);
+    }
+};
+
+extern "C" __declspec(dllexport) int WINAPI BeginDesktopTypeSort(int descending, DesktopTypeOrder** order) {
+    *order=nullptr;
+    try {
+        ComPtr<IFolderView> desktop;
+        HWND list;
+        HRESULT hr=openOrganizableDesktop(desktop,list);
+        if (hr!=S_OK) return hr;
+        std::unique_ptr<DesktopTypeOrder> source(new DesktopTypeOrder());
+        hr=source->Open(descending!=0);
+        if (SUCCEEDED(hr)) *order=source.release();
+        return hr;
+    } catch (...) { return E_FAIL; }
+}
+
+extern "C" __declspec(dllexport) void WINAPI ReleaseDesktopTypeSort(DesktopTypeOrder* order) {
+    delete order;
+}
+
+static constexpr HRESULT SortPending=HRESULT_FROM_WIN32(ERROR_IO_PENDING);
+
+static HRESULT applyTypeOrder(IFolderView2* source, std::vector<const DesktopItem*>& items) {
+    ComPtr<IEnumIDList> sorted;
+    HRESULT hr=source->Items(SVGIO_ALLVIEW|SVGIO_FLAG_VIEWORDER,IID_PPV_ARGS(&sorted));
+    if (hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return SortPending;
+    if (FAILED(hr)) return hr;
+    if (!sorted) return SortPending;
+
+    std::vector<const DesktopItem*> ordered;
+    ordered.reserve(items.size());
+    for (;;) {
+        DesktopItem candidate;
+        hr=sorted->Next(1,&candidate.id,nullptr);
+        if (hr!=S_OK) break;
+        auto match=std::find_if(items.begin(),items.end(),[&](const DesktopItem* item) {
+            return ILIsEqual(item->id,candidate.id)!=FALSE;
+        });
+        if (match==items.end()) continue;
+        ordered.push_back(*match);
+        items.erase(match);
+        if (items.empty()) {
+            items.swap(ordered);
+            return S_OK;
         }
     }
-    if (ids.empty()) return S_OK;
+    return FAILED(hr) ? hr : SortPending;
+}
 
-    // Keep Explorer's view order and grid origin. Choose every destination before moving any item.
-    POINT start{work.left+gridPhase(previous.front().x-work.left,step.x),
-                work.top+gridPhase(previous.front().y-work.top,step.y)};
-    for (LONG x=start.x;x<work.right && targets.size()<ids.size();x+=step.x) {
-        for (LONG y=start.y;y<work.bottom && targets.size()<ids.size();y+=step.y) {
+static HRESULT organizeDesktopView(IFolderView* view, IFolderView2* source, RECT panel, RECT work) {
+    POINT step{};
+    std::vector<DesktopItem> items;
+    HRESULT hr=readDesktopGrid(view,step,items);
+    if (FAILED(hr)) return hr;
+
+    std::vector<const DesktopItem*> movable;
+    std::vector<RECT> fixed;
+    for (const auto& item : items) {
+        if (PtInRect(&work,item.point)) movable.push_back(&item);
+        else fixed.push_back(footprint(item.point,step));
+    }
+    if (movable.empty()) return S_OK;
+
+    // Follow the current grid phase and plan every destination before moving any item.
+    POINT first=movable.front()->point;
+    POINT start{work.left+gridPhase(first.x-work.left,step.x),
+                work.top+gridPhase(first.y-work.top,step.y)};
+    std::vector<POINT> targets;
+    for (LONG x=start.x;x<work.right && targets.size()<movable.size();x+=step.x) {
+        for (LONG y=start.y;y<work.bottom && targets.size()<movable.size();y+=step.y) {
             POINT target{x,y};
             RECT cell=footprint(target,step);
-            if (cell.right>work.right || cell.bottom>work.bottom || intersects(cell,reserved)) continue;
+            if (cell.right>work.right || cell.bottom>work.bottom || intersects(cell,panel)) continue;
             if (std::any_of(fixed.begin(),fixed.end(),[&](const RECT& box){return intersects(cell,box);})) continue;
             targets.push_back(target);
         }
     }
-    if (targets.size()!=ids.size()) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    if (targets.size()!=movable.size()) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    if (FAILED(hr=applyTypeOrder(source,movable))) return hr;
+
+    std::vector<PCUITEMID_CHILD> ids;
+    std::vector<POINT> previous;
+    for (const auto* item : movable) {
+        ids.push_back(item->id);
+        previous.push_back(item->point);
+    }
     if (std::equal(targets.begin(),targets.end(),previous.begin(),[](POINT a,POINT b){return a.x==b.x && a.y==b.y;}))
         return S_OK;
 
     ComPtr<IFolderView2> settings;
-    if (FAILED(hr=view.As(&settings)) || FAILED(hr=settings->SetRedraw(FALSE))) return hr;
+    if (FAILED(hr=view->QueryInterface(IID_PPV_ARGS(&settings))) || FAILED(hr=settings->SetRedraw(FALSE))) return hr;
     UINT count=static_cast<UINT>(ids.size());
     hr=view->SelectAndPositionItems(count,ids.data(),targets.data(),SVSI_POSITIONITEM);
     if (SUCCEEDED(hr)) {
@@ -370,7 +454,25 @@ static HRESULT organizeDesktop(RECT panel, RECT work) {
     return FAILED(hr) ? hr : resumed;
 }
 
-extern "C" __declspec(dllexport) int WINAPI OrganizeDesktop(RECT panel, RECT work) {
-    try { return organizeDesktop(panel,work); }
-    catch (...) { return E_FAIL; }
+extern "C" __declspec(dllexport) int WINAPI OrganizeDesktop(RECT panel, RECT work, DesktopTypeOrder* order) {
+    if (!order) return E_INVALIDARG;
+    ComPtr<IFolderView2> source=order->view;
+    try {
+        ComPtr<IFolderView> view;
+        HWND list;
+        HRESULT hr=openOrganizableDesktop(view,list);
+        if (hr!=S_OK) return hr;
+        POINT origin{};
+        if (!ClientToScreen(list,&origin)) return E_FAIL;
+        OffsetRect(&panel,-origin.x,-origin.y);
+        OffsetRect(&work,-origin.x,-origin.y);
+        int candidates=0;
+        if (FAILED(hr=source->ItemCount(SVGIO_ALLVIEW,&candidates))) return hr;
+        if (!candidates) {
+            int live=0;
+            hr=view->ItemCount(SVGIO_ALLVIEW,&live);
+            return FAILED(hr) || !live ? hr : SortPending;
+        }
+        return organizeDesktopView(view.Get(),source.Get(),panel,work);
+    } catch (...) { return E_FAIL; }
 }

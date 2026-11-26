@@ -253,7 +253,7 @@ sealed partial class Shelf
         Point down,windowStart;
         bool pressed,targetPressed,moved,anchorHover,recalling;
         bool landing;
-        float zoom=1,textHeight,taskTypeWidth;
+        float zoom=1,textHeight;
         RectangleF face;
         Rectangle parkedBounds;
         CapsuleLayer layer;
@@ -322,12 +322,8 @@ sealed partial class Shelf
             using(var measure=Graphics.FromHwnd(IntPtr.Zero))
             using(var format=new StringFormat { Trimming=StringTrimming.EllipsisCharacter })
             using(var normal=SatelliteLook.MakeTitleFont(SatelliteLook.TitleSize)) {
-                float textWidth=measure.MeasureString(message,normal).Width;
-                if(schedule.Mode!=SatelliteTaskMode.Reminder) {
-                    taskTypeWidth=SatelliteLook.MeasureStatus(measure,schedule.OutcomeLabel,true);
-                    float statusWidth=SatelliteLook.MeasureStatus(measure,"· "+status);
-                    textWidth=Math.Max(textWidth,taskTypeWidth+statusWidth+4);
-                }
+                float textWidth=Math.Max(measure.MeasureString(message,normal).Width,
+                    SatelliteLook.MeasureStatus(measure,status));
                 float natural=textWidth+SatelliteLook.TextStart+SatelliteLook.Padding;
                 width=Math.Min(SatelliteLook.Width,Math.Max(194,(float)Math.Ceiling(natural)));
                 float available=SatelliteLook.TextWidth(width);
@@ -465,7 +461,7 @@ sealed partial class Shelf
             get { return taskChange.IsRunning?Smooth(Fraction(taskChange.ElapsedMilliseconds/190f)):1; }
         }
         void SetStatusAccessibility() {
-            AccessibleDescription=status+(schedule.Mode==SatelliteTaskMode.Reminder?"":" · "+schedule.OutcomeLabel);
+            AccessibleDescription=status;
         }
         void OpenScheduleEditor() {
             anchorHelp.Hide(this);
@@ -598,22 +594,16 @@ sealed partial class Shelf
             if(SatelliteLook.TextWidth(bounds.Width)<=8) return;
             var point=SatelliteLook.StatusPosition(bounds,textHeight);
             float available=bounds.Right-SatelliteLook.Padding-point.X;
-            if(taskTypeWidth>0) {
-                SatelliteLook.PaintStatus(g,point,schedule.OutcomeLabel,Tone,opacity,shelf.daylight,Expired,true,available);
-                point.X+=taskTypeWidth;
-                available-=taskTypeWidth;
-            }
-            string prefix=taskTypeWidth>0?"· ":"";
             float t=recalling?1:TaskEase;
             float incoming=1;
             if(previousStatus!=null && t<1) {
                 float outgoing=Fraction(t/.58f);
-                SatelliteLook.PaintStatus(g,new PointF(point.X,point.Y-3*outgoing),prefix+previousStatus,Tone,
+                SatelliteLook.PaintStatus(g,new PointF(point.X,point.Y-3*outgoing),previousStatus,Tone,
                     opacity*(1-outgoing),shelf.daylight,false,false,available);
                 incoming=Fraction((t-.35f)/.65f);
                 point.Y+=3*(1-incoming);
             }
-            SatelliteLook.PaintStatus(g,point,prefix+status,Tone,opacity*incoming,shelf.daylight,Expired,false,available);
+            SatelliteLook.PaintStatus(g,point,status,Tone,opacity*incoming,shelf.daylight,Expired,false,available);
         }
         public void RefreshAppearance() {
             if(scheduleEditor!=null && scheduleEditor.Visible) scheduleEditor.ApplyTheme();
