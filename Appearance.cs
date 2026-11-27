@@ -299,7 +299,7 @@ sealed partial class Shelf
         }
 
         UpdateRecyclerFrame();
-        var glyph=SatelliteGlyphBounds();
+        var glyph=HeaderGlyphBounds();
         var drag=NotebookActive?Rectangle.Empty:MovingItemPixels();
         var g=panelLayer.Graphics;
         g.ResetTransform();
@@ -333,7 +333,7 @@ sealed partial class Shelf
             DrawMovingItem(g);
             g.Restore(clip);
         }
-        if(!glyph.IsEmpty) DrawSatelliteButtonGlyph(g,HeaderCenter(ShadowInset));
+        if(!glyph.IsEmpty) DrawAnimatedHeaderGlyphs(g,HeaderCenter(ShadowInset));
         if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
     }
     protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false,true,notebookOpen); }
@@ -418,18 +418,19 @@ sealed partial class Shelf
             path.Transform(transform); g.FillPath(brush,path);
         }
     }
+    void DrawHeaderActionPlate(Graphics g,RectangleF bounds,bool hover,bool pressed=false) {
+        if(!hover && !pressed) return;
+        using(var shape=Rounded(bounds,9))
+        using(var fill=new SolidBrush(Alpha(LineColor,pressed?.12f:.08f))) g.FillPath(fill,shape);
+    }
     void DrawOrganizeButton(Graphics g,float mid) {
-        var box=new RectangleF(OrganizeButtonX,mid-12,OrganizeButtonWidth-3,24);
-        Color color=organizeHover?Ice:Ink;
-        using(var shape=Rounded(box,7))
-        using(var fill=new SolidBrush(Color.FromArgb(organizeHover?24:12,LineColor))) g.FillPath(fill,shape);
-        using(var mark=new Pen(color,1.2f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
-            float x=box.Left+7;
-            g.DrawLine(mark,x,mid-4,x+8,mid-4);
-            g.DrawLine(mark,x,mid,x+6,mid);
-            g.DrawLine(mark,x,mid+4,x+4,mid+4);
+        float x=PanelWidth-136;
+        DrawHeaderActionPlate(g,new RectangleF(x-15.5f,mid-15,31,30),organizeHover);
+        using(var mark=new Pen(Ice,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+            g.DrawLine(mark,x-7,mid-5,x+7,mid-5);
+            g.DrawLine(mark,x-7,mid,x+3,mid);
+            g.DrawLine(mark,x-7,mid+5,x-1,mid+5);
         }
-        HeaderLabel(g,"整理","Microsoft YaHei UI",10.5f,color,box.Left+19,mid);
     }
     void DrawHeaderDivider(Graphics g) {
         using(var separator=new Pen(Color.FromArgb(23,LineColor),1/scale))
@@ -479,7 +480,7 @@ sealed partial class Shelf
     }
     void DrawHeader(Graphics g,float mid,bool drawEffects) {
         DrawBrand(g,mid);
-        DrawFlipButton(g,mid);
+        DrawFlipButton(g,mid,drawEffects);
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawEffects);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))

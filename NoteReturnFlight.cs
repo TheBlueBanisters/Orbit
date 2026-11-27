@@ -20,9 +20,10 @@ sealed partial class Shelf
         readonly Timer frames=new Timer { Interval=15 };
         readonly Stopwatch clock=new Stopwatch();
         Action<bool> finished;
-        Action releaseSpace;
+        Action releaseSpace,handoff;
         bool fineTimer,launched;
         public string EntryId { get; private set; }
+        public bool HandoffReady { get; private set; }
 
         public NoteReturnFlight(Shelf shelf,string id,Bitmap card,Rectangle bounds,Point end,float zoom,Color accent) {
             this.shelf=shelf; this.card=card; this.zoom=zoom; this.accent=accent;
@@ -47,8 +48,8 @@ sealed partial class Shelf
             if(message.Msg==0x0084) { message.Result=new IntPtr(-1); return; }
             base.WndProc(ref message);
         }
-        public void Start(Action<bool> finish,Action release) {
-            finished=finish; releaseSpace=release;
+        public void Start(Action<bool> finish,Action release,Action next) {
+            finished=finish; releaseSpace=release; handoff=next;
             if(!collapseLayer.Available || !flightLayer.Available) { Complete(false); return; }
             RenderFrame();
             if(IsDisposed) return;
@@ -74,6 +75,12 @@ sealed partial class Shelf
                     ClientSize=new Size((int)Math.Ceiling(320*zoom),(int)Math.Ceiling(280*zoom));
                 }
                 presented=PaintFlight(ms-CollapseMs);
+            }
+            // Let the next card lift off during the current meteor's final approach.
+            if(!HandoffReady && ms>=CollapseMs+TravelMs*.64f) {
+                HandoffReady=true;
+                var next=handoff; handoff=null;
+                if(next!=null) next();
             }
             // Keep the empty slot stable until the meteor is approaching the header.
             if(ms>=CollapseMs+TravelMs*.80f) ReleaseSpace();

@@ -752,7 +752,7 @@ sealed partial class Shelf
         const float VortexOpenMs=180, VortexHoldMs=105, VortexCloseMs=470, HandoffPauseMs=24;
         readonly Shelf shelf;
         readonly Timer frames=new Timer { Interval=16 };
-        readonly Stopwatch visibleFor=new Stopwatch(), sinceLanding=new Stopwatch(), buttonClock;
+        readonly Stopwatch visibleFor=new Stopwatch(), sinceLanding=new Stopwatch();
         readonly Stopwatch vortexClock=new Stopwatch(), vortexChange=new Stopwatch(), sinceSwallow=new Stopwatch();
         readonly Stopwatch impactHandoff=new Stopwatch();
         readonly CapsuleLayer layer;
@@ -766,9 +766,9 @@ sealed partial class Shelf
         public Point Origin { get; private set; }
         public float Zoom { get; private set; }
 
-        public SatelliteReceiver(Shelf shelf,Point origin,float zoom,Color panel,Color ink,Color edge,Stopwatch buttonClock) {
+        public SatelliteReceiver(Shelf shelf,Point origin,float zoom,Color panel,Color ink,Color edge) {
             this.shelf=shelf;
-            Origin=origin; Zoom=zoom; this.panel=panel; this.ink=ink; this.edge=edge; this.buttonClock=buttonClock;
+            Origin=origin; Zoom=zoom; this.panel=panel; this.ink=ink; this.edge=edge;
             Text="Orbit 卫星接收";
             FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
@@ -875,7 +875,7 @@ sealed partial class Shelf
                     using(var inner=new SolidBrush(Alpha(accent,.16f*echo*fade)))
                         g.FillEllipse(inner,center.X-10,center.Y-10,20,20);
                 }
-                PaintSatelliteGlyph(g,center,buttonClock.Elapsed.TotalSeconds,Alpha(ink,fade),
+                PaintSatelliteGlyph(g,center,shelf.HeaderAnimationSeconds,Alpha(ink,fade),
                     Alpha(echo>0?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
             }
             if(vortex>0) PaintVortex(g,center,vortex);

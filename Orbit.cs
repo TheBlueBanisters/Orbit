@@ -15,8 +15,8 @@ using Microsoft.Win32;
 sealed partial class Shelf : Form
 {
     const int DefaultPanelWidth=420,DefaultPanelHeight=236,Header=44,TileW=72,TileH=58;
-    const int OrganizeButtonWidth=49;
-    int OrganizeButtonX { get { return PanelWidth-166; } }
+    const int OrganizeButtonWidth=32;
+    int OrganizeButtonX { get { return PanelWidth-152; } }
     sealed class Entry {
         public readonly string Path,Label;
         public Point Position;

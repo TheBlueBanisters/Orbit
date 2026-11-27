@@ -14,35 +14,40 @@ sealed partial class Shelf
         public bool Expanded;
         public int Index,ToneIndex;
     }
-    DeletedNote lastDeletedNote;
+    const int DeletedNoteLimit=2;
+    readonly List<DeletedNote> deletedNotes=new List<DeletedNote>();
     NoteEntry noteTapOwner;
     Point noteTapPoint;
     readonly List<NoteReturnFlight> noteReturns=new List<NoteReturnFlight>();
     readonly Queue<string> emptyNoteRecalls=new Queue<string>();
     bool emptyNotesAfterSatellites,emptyNoteRecallQueued;
     Color NoteReturnAccent { get { return ThemeColor(0xffffff,0xe5c46f); } }
-    bool CanRestoreNote { get { return lastDeletedNote!=null && !notebookLoadFailed && !shuttingDown; } }
+    bool CanRestoreNote { get { return deletedNotes.Count>0 && !notebookLoadFailed && !shuttingDown; } }
 
     static XElement NoteElement(NoteEntry note) {
         return new XElement("note",new XAttribute("id",note.Id),new XAttribute("expanded",note.Expanded),new XAttribute("tone",note.ToneIndex),
             new XElement("title",note.Title),new XElement("text",note.Text));
     }
-    XElement DeletedNoteElement() {
-        if(lastDeletedNote==null) return null;
-        return new XElement("lastDeleted",new XAttribute("index",lastDeletedNote.Index),
-            new XAttribute("id",lastDeletedNote.Id),new XAttribute("expanded",lastDeletedNote.Expanded),
-            new XAttribute("tone",lastDeletedNote.ToneIndex),
-            new XElement("title",lastDeletedNote.Title),new XElement("text",lastDeletedNote.Text));
+    IEnumerable<XElement> DeletedNoteElements() {
+        for(int index=deletedNotes.Count-1;index>=0;index--) {
+            var note=deletedNotes[index];
+            yield return new XElement(index==deletedNotes.Count-1?"lastDeleted":"previousDeleted",
+                new XAttribute("index",note.Index),new XAttribute("id",note.Id),
+                new XAttribute("expanded",note.Expanded),new XAttribute("tone",note.ToneIndex),
+                new XElement("title",note.Title),new XElement("text",note.Text));
+        }
     }
     void ReadDeletedNote(XElement root) {
-        var node=root.Element("lastDeleted");
-        if(node==null) return;
-        lastDeletedNote=new DeletedNote {
-            Id=(string)node.Attribute("id")??Guid.NewGuid().ToString("N"),
-            Index=Math.Max(0,(int?)node.Attribute("index")??0),
-            Expanded=(bool?)node.Attribute("expanded")??false,ToneIndex=(int?)node.Attribute("tone")??-1,
-            Title=(string)node.Element("title")??"",Text=(string)node.Element("text")??""
-        };
+        foreach(string name in new[]{"previousDeleted","lastDeleted"}) {
+            var node=root.Element(name);
+            if(node==null) continue;
+            deletedNotes.Add(new DeletedNote {
+                Id=(string)node.Attribute("id")??Guid.NewGuid().ToString("N"),
+                Index=Math.Max(0,(int?)node.Attribute("index")??0),
+                Expanded=(bool?)node.Attribute("expanded")??false,ToneIndex=(int?)node.Attribute("tone")??-1,
+                Title=(string)node.Element("title")??"",Text=(string)node.Element("text")??""
+            });
+        }
     }
     float NoteExtent(NoteEntry note,bool target) {
         float reveal=target?(note.Expanded?1:0):note.Reveal;
@@ -131,16 +136,17 @@ sealed partial class Shelf
         ResetNoteTaps();
         Rectangle bounds;
         var picture=SnapshotNote(note,out bounds);
-        var previous=lastDeletedNote;
+        var previous=deletedNotes.ToArray();
         bool wasDirty=notebookDirty;
-        lastDeletedNote=new DeletedNote {
+        deletedNotes.Add(new DeletedNote {
             Id=note.Id,Title=note.Title,Text=note.Text,Expanded=note.Expanded,ToneIndex=note.ToneIndex,
             Index=notes.TakeWhile(item=>item!=note).Count(item=>!item.Removing)
-        };
+        });
+        if(deletedNotes.Count>DeletedNoteLimit) deletedNotes.RemoveAt(0);
         note.Removing=true;
         notebookDirty=true;
         if(!FlushNotebook()) {
-            note.Removing=false; lastDeletedNote=previous; notebookDirty=wasDirty;
+            note.Removing=false; deletedNotes.Clear(); deletedNotes.AddRange(previous); notebookDirty=wasDirty;
             if(picture!=null) picture.Dispose();
             return false;
         }
@@ -167,7 +173,7 @@ sealed partial class Shelf
         CancelEmptyNoteRecall();
         if(noteLayoutMotion.Enabled) FinishNoteLayout();
         ResetNoteTaps();
-        var saved=lastDeletedNote;
+        var saved=deletedNotes[deletedNotes.Count-1];
         foreach(var placeholder in notes.Where(item=>item.Removing && item.Id==saved.Id).ToArray()) {
             notes.Remove(placeholder); placeholder.Dispose();
         }
@@ -175,12 +181,12 @@ sealed partial class Shelf
         AttachNote(restored);
         notes.Remove(restored);
         notes.Insert(Math.Min(saved.Index,notes.Count),restored);
-        lastDeletedNote=null;
+        deletedNotes.RemoveAt(deletedNotes.Count-1);
         bool wasDirty=notebookDirty;
         notebookDirty=true;
         if(!FlushNotebook()) {
             notes.Remove(restored); restored.Dispose();
-            lastDeletedNote=saved; notebookDirty=wasDirty;
+            deletedNotes.Add(saved); notebookDirty=wasDirty;
             SyncNotebookEditor();
             return;
         }
@@ -211,7 +217,7 @@ sealed partial class Shelf
             noteReturns.Remove(flight);
             if(!target.IsDisposed) target.Receive(accent,reached,false,true);
             QueueEmptyNoteRecall();
-        },delegate { ReleaseNoteSpace(note); });
+        },delegate { ReleaseNoteSpace(note); },QueueEmptyNoteRecall);
     }
     static bool IsEmptyNote(NoteEntry note) {
         return string.IsNullOrWhiteSpace(note.Title) && string.IsNullOrWhiteSpace(note.Text);
@@ -236,7 +242,7 @@ sealed partial class Shelf
     void AdvanceEmptyNoteRecalls() {
         emptyNoteRecallQueued=false;
         if(shuttingDown || !notebookOpen || SatelliteCount!=0 || satelliteFlights.Count!=0) { CancelEmptyNoteRecall(); return; }
-        if(notebookMotion.Enabled || noteLayoutMotion.Enabled || noteReturns.Count!=0 || notes.Any(note=>note.Removing)) return;
+        if(notebookMotion.Enabled || noteLayoutMotion.Enabled || noteReturns.Any(flight=>!flight.HandoffReady)) return;
         while(emptyNoteRecalls.Count>0) {
             var id=emptyNoteRecalls.Dequeue();
             var note=notes.Find(item=>item.Id==id);

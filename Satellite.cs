@@ -21,7 +21,11 @@ sealed partial class Shelf
     bool recallingAll,recallAdvanceQueued;
     readonly Timer satelliteButtonFrames=new Timer { Interval=NormalSatelliteFrameMs };
     readonly Timer satelliteScheduleTicks=new Timer { Interval=250 };
-    readonly Stopwatch satelliteButtonClock=Stopwatch.StartNew();
+    readonly Stopwatch headerGlyphClock=Stopwatch.StartNew();
+    static readonly uint headerAnimationOwner=GetCurrentProcessId();
+    double HeaderAnimationSeconds { get { return SystemInformation.IsMenuAnimationEnabled?headerGlyphClock.Elapsed.TotalSeconds:0; } }
+    [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     SatelliteReceiver receiver;
     bool satelliteHover;
     int paletteCursor=1;
@@ -62,10 +66,18 @@ sealed partial class Shelf
             UpdateSatelliteScheduleTimer();
         };
         satelliteButtonFrames.Tick+=delegate {
-            if(recyclerClockRunning || WindowFromPoint(SatelliteOrigin())!=Handle) return;
+            if(recyclerClockRunning) return;
+            var atSatellite=WindowFromPoint(SatelliteOrigin());
+            var flip=Center(FlipButtonBounds(HeaderCenter(composition?ShadowInset:0)));
+            var atFlip=WindowFromPoint(PointToScreen(new Point((int)Math.Round(flip.X*scale),(int)Math.Round(flip.Y*scale))));
+            if(!IsOrbitAnimationSurface(atSatellite) && !IsOrbitAnimationSurface(atFlip)) return;
             if(composition) QueueFrame(true);
-            else Invalidate(SatelliteGlyphBounds());
+            else Invalidate(HeaderGlyphBounds());
         };
+    }
+    static bool IsOrbitAnimationSurface(IntPtr window) {
+        uint process;
+        return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out process)!=0 && process==headerAnimationOwner;
     }
     void UpdateSatelliteButtonTimer() {
         if(!ready) return;
@@ -76,6 +88,13 @@ sealed partial class Shelf
         float mid=HeaderCenter(composition?ShadowInset:0);
         var logical=RecyclerVisible?RecyclerBounds(mid):new RectangleF(SatelliteButtonCenter-12,mid-12,24,24);
         return PanelPixels(logical);
+    }
+    Rectangle HeaderGlyphBounds() {
+        return JoinPaintAreas(SatelliteGlyphBounds(),PanelPixels(FlipButtonBounds(HeaderCenter(composition?ShadowInset:0))));
+    }
+    void DrawAnimatedHeaderGlyphs(Graphics g,float mid) {
+        DrawFlipButtonGlyph(g,mid);
+        DrawSatelliteButtonGlyph(g,mid);
     }
     static void PaintSatelliteGlyph(Graphics g,PointF center,double seconds,Color stroke,Color core,float expansion=0) {
         float outer=8+1.7f*expansion,inner=4.3f+.7f*expansion;
@@ -88,15 +107,12 @@ sealed partial class Shelf
     void DrawSatelliteButtonGlyph(Graphics g,float mid) {
         if(RecyclerVisible) { PaintRecycler(g,mid); return; }
         PaintSatelliteGlyph(g,new PointF(SatelliteButtonCenter,mid),
-            satelliteButtonFrames.Enabled?satelliteButtonClock.Elapsed.TotalSeconds:0,
+            HeaderAnimationSeconds,
             SatelliteCount>=SatelliteLimit?Muted:Ice,Ice);
     }
     void DrawSatelliteButton(Graphics g,float mid,bool drawGlyph) {
         var c=new PointF(SatelliteButtonCenter,mid);
-        if(satelliteHover) {
-            using(var shape=Rounded(Centered(new SizeF(31,30),c),9))
-            using(var fill=new SolidBrush(Color.FromArgb(21,LineColor))) g.FillPath(fill,shape);
-        }
+        DrawHeaderActionPlate(g,Centered(new SizeF(31,30),c),satelliteHover);
         if(drawGlyph) DrawSatelliteButtonGlyph(g,mid);
     }
     Point SatelliteOrigin() {
@@ -239,7 +255,7 @@ sealed partial class Shelf
     SatelliteReceiver SatelliteReception(Point origin) {
         if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
             if(receiver!=null) receiver.Dispose();
-            receiver=new SatelliteReceiver(this,origin,scale,PanelColor,Ice,LineColor,satelliteButtonClock);
+            receiver=new SatelliteReceiver(this,origin,scale,PanelColor,Ice,LineColor);
         }
         return receiver;
     }
