@@ -762,7 +762,7 @@ sealed partial class Shelf
         int returning,vortexIncoming;
         float vortexFrom,vortexHold,vortexDuration;
         Color tone;
-        bool whiteArrival;
+        bool directArrival;
         public Point Origin { get; private set; }
         public float Zoom { get; private set; }
 
@@ -827,7 +827,7 @@ sealed partial class Shelf
             vortexHold=HandoffPauseMs; vortexDuration=available-vortexHold;
             vortexChange.Restart();
         }
-        public void Receive(Color arriving,bool reached,bool vortexPrepared,bool whiteImpact=false) {
+        public void Receive(Color arriving,bool reached,bool vortexPrepared,bool directImpact=false) {
             returning--;
             if(vortexPrepared) {
                 float opacity=VortexOpacity;
@@ -839,7 +839,7 @@ sealed partial class Shelf
                 if(reached) sinceSwallow.Restart();
             } else if(reached) {
                 tone=arriving;
-                whiteArrival=whiteImpact;
+                directArrival=directImpact;
                 impactHandoff.Reset();
                 sinceLanding.Restart();
             }
@@ -856,7 +856,7 @@ sealed partial class Shelf
             float fade=appearance*(1-vortex);
             if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
             float echo=(1-Smooth(Fraction(landing/340)))*impactOpacity;
-            Color accent=whiteArrival?Color.White:SatelliteLook.OrbitColor(tone);
+            Color accent=directArrival?tone:SatelliteLook.OrbitColor(tone);
             Color surfaceColor=Color.FromArgb((int)Mix(panel.R,34,.58f*echo),
                 (int)Mix(panel.G,40,.58f*echo),(int)Mix(panel.B,47,.58f*echo));
             var g=layer.Graphics;

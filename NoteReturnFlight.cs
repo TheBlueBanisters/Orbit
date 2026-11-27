@@ -15,15 +15,17 @@ sealed partial class Shelf
         readonly PointF source,target;
         readonly Rectangle sourceBounds;
         readonly float zoom;
+        readonly Color accent;
         readonly CapsuleLayer collapseLayer,flightLayer;
         readonly Timer frames=new Timer { Interval=15 };
         readonly Stopwatch clock=new Stopwatch();
         Action<bool> finished;
+        Action releaseSpace;
         bool fineTimer,launched;
         public string EntryId { get; private set; }
 
-        public NoteReturnFlight(Shelf shelf,string id,Bitmap card,Rectangle bounds,Point end,float zoom) {
-            this.shelf=shelf; this.card=card; this.zoom=zoom;
+        public NoteReturnFlight(Shelf shelf,string id,Bitmap card,Rectangle bounds,Point end,float zoom,Color accent) {
+            this.shelf=shelf; this.card=card; this.zoom=zoom; this.accent=accent;
             EntryId=id; sourceBounds=bounds;
             source=new PointF(bounds.Left+bounds.Width*.5f,bounds.Top+bounds.Height*.5f);
             target=end;
@@ -45,8 +47,8 @@ sealed partial class Shelf
             if(message.Msg==0x0084) { message.Result=new IntPtr(-1); return; }
             base.WndProc(ref message);
         }
-        public void Start(Action<bool> finish) {
-            finished=finish;
+        public void Start(Action<bool> finish,Action release) {
+            finished=finish; releaseSpace=release;
             if(!collapseLayer.Available || !flightLayer.Available) { Complete(false); return; }
             RenderFrame();
             if(IsDisposed) return;
@@ -73,6 +75,8 @@ sealed partial class Shelf
                 }
                 presented=PaintFlight(ms-CollapseMs);
             }
+            // Keep the empty slot stable until the meteor is approaching the header.
+            if(ms>=CollapseMs+TravelMs*.80f) ReleaseSpace();
             if(!presented || ms>=CollapseMs+TravelMs) Complete(presented);
         }
         bool PaintCollapse(float ms) {
@@ -93,7 +97,7 @@ sealed partial class Shelf
             SatelliteLook.Setup(g,zoom);
             var local=new PointF(center.X/zoom,center.Y/zoom);
             float star=Smooth(Fraction((phase-.12f)/.7f));
-            SatelliteReceiver.PaintImpact(g,local,Color.White,Math.Min(115,ms),star,18);
+            SatelliteReceiver.PaintImpact(g,local,accent,Math.Min(115,ms),star,18);
             return collapseLayer.Present(Handle,new Point(sourceBounds.Left-(int)Math.Ceiling(30*zoom),
                 sourceBounds.Top-(int)Math.Ceiling(30*zoom)));
         }
@@ -119,17 +123,22 @@ sealed partial class Shelf
             float wake=Smooth(Fraction(progress/.08f))*(1-Smooth(Fraction((progress-.93f)/.07f)));
             if(length>1 && wake>0) {
                 float nx=-dy/length,ny=dx/length;
-                SatelliteFlight.PaintStreak(g,spine,nx,ny,15,Alpha(Color.White,.07f*wake));
-                SatelliteFlight.PaintStreak(g,spine,nx,ny,8,Alpha(Color.White,.16f*wake));
-                SatelliteFlight.PaintStreak(g,spine,nx,ny,3.5f,Alpha(Color.White,.66f*wake));
-                SatelliteFlight.PaintStreak(g,spine,nx,ny,1.1f,Alpha(Color.White,wake));
+                SatelliteFlight.PaintStreak(g,spine,nx,ny,15,Alpha(accent,.07f*wake));
+                SatelliteFlight.PaintStreak(g,spine,nx,ny,8,Alpha(accent,.16f*wake));
+                SatelliteFlight.PaintStreak(g,spine,nx,ny,3.5f,Alpha(accent,.66f*wake));
+                SatelliteFlight.PaintStreak(g,spine,nx,ny,1.1f,Alpha(accent,wake));
             }
             float size=Mix(18,8,Smooth(progress));
-            SatelliteReceiver.PaintImpact(g,center,Color.White,105,1,size);
+            SatelliteReceiver.PaintImpact(g,center,accent,105,1,size);
             return flightLayer.Present(Handle,origin);
+        }
+        void ReleaseSpace() {
+            var release=releaseSpace; releaseSpace=null;
+            if(release!=null) release();
         }
         void Complete(bool reached) {
             frames.Stop();
+            ReleaseSpace();
             var callback=finished;
             finished=null;
             Dispose();

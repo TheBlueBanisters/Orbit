@@ -12,18 +12,20 @@ sealed partial class Shelf
     {
         public readonly string Id;
         public string Title,Text;
-        public bool Expanded,Copied,Removing,TapDragged;
+        public bool Expanded,Copied,Removing,RemovalReady,TapDragged;
+        public int ToneIndex;
         public Point TapDown;
         public readonly RecallTaps DeleteTaps=new RecallTaps(4,1000);
         public float Removal=1,RemovalFrom=1;
+        public float RemovalTarget { get { return Removing && RemovalReady?0:1; } }
         public float Reveal,From,BodyHeight=98;
         public bool MeasureDirty=true;
         public Bitmap MotionTitle,MotionBody;
         public RectangleF Row;
         public NotebookEditor TitleInput,Editor;
         public NotebookAction Copy,Toggle;
-        public NoteEntry(string id,string title,string text,bool expanded) {
-            Id=id; Title=title; Text=text; Expanded=expanded;
+        public NoteEntry(string id,string title,string text,bool expanded,int tone=-1) {
+            Id=id; Title=title; Text=text; Expanded=expanded; ToneIndex=tone;
             Reveal=From=expanded?1:0;
         }
         public void ReleaseMotion() {
@@ -40,6 +42,7 @@ sealed partial class Shelf
     {
         readonly Shelf shelf;
         public bool Hover { get; private set; }
+        public bool Pressed { get; private set; }
         public NotebookAction(Shelf shelf,string name,Action activate) {
             this.shelf=shelf;
             AccessibleName=name; Text=name; Cursor=Cursors.Hand;
@@ -51,8 +54,16 @@ sealed partial class Shelf
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hover=false; shelf.Invalidate(); }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); shelf.Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); shelf.Invalidate(); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); shelf.Invalidate(); }
-        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); shelf.Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if(e.Button==MouseButtons.Left) Pressed=true;
+            base.OnMouseDown(e); shelf.Invalidate();
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            Pressed=false; base.OnMouseUp(e); shelf.Invalidate();
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            Pressed=false; base.OnMouseCaptureChanged(e); shelf.Invalidate();
+        }
         protected override void OnPaint(PaintEventArgs e) {
             if(shelf.composition) return;
             e.Graphics.Clear(shelf.PanelColor);

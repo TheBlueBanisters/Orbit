@@ -143,7 +143,9 @@ sealed partial class Shelf
         Invalidate();
     }
     void RecallAllSatellites() {
-        if(shuttingDown || SatelliteCount==0) return;
+        if(shuttingDown) return;
+        emptyNotesAfterSatellites=true;
+        if(SatelliteCount==0 && satelliteFlights.Count==0) { BeginEmptyNoteRecalls(); return; }
         recallingAll=true;
         foreach(var satellite in satellites) EnqueueSatelliteRecall(satellite.Schedule);
         foreach(var draft in drafts) EnqueueSatelliteRecall(draft.Schedule);
@@ -186,10 +188,12 @@ sealed partial class Shelf
             else draft.BeginRecall();
             return;
         }
-        if(returningSatellites.Count==0) recallingAll=false;
+        if(returningSatellites.Count==0) { recallingAll=false; BeginEmptyNoteRecalls(); }
     }
     void QueueNextSatelliteRecall() {
-        if(shuttingDown || !recallingAll || recallAdvanceQueued || !IsHandleCreated) return;
+        if(shuttingDown) return;
+        if(!recallingAll) { BeginEmptyNoteRecalls(); return; }
+        if(recallAdvanceQueued || !IsHandleCreated) return;
         recallAdvanceQueued=true;
         BeginInvoke(new Action(AdvanceSatelliteRecalls));
     }

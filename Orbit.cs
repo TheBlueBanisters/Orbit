@@ -16,7 +16,7 @@ sealed partial class Shelf : Form
 {
     const int DefaultPanelWidth=420,DefaultPanelHeight=236,Header=44,TileW=72,TileH=58;
     const int OrganizeButtonWidth=49;
-    int OrganizeButtonX { get { return PanelWidth-131; } }
+    int OrganizeButtonX { get { return PanelWidth-166; } }
     sealed class Entry {
         public readonly string Path,Label;
         public Point Position;

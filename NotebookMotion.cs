@@ -11,11 +11,17 @@ sealed partial class Shelf
     bool noteLayoutFineTimer,noteLayoutSuspended;
     Control noteMotionFocus;
 
+    static readonly int[] NoteNightFaces={0x354959,0x3d4e46,0x494353,0x4e493e,0x3b4d52};
+    static readonly int[] NoteDayFaces={0xeaf3fc,0xeaf6ee,0xf2edfa,0xf9f3e5,0xe9f4f7};
+    static readonly int[] NoteNightEdges={0xa0bacf,0xa9c2b3,0xb9accd,0xc9bca1,0xa4bdc7};
+    static readonly int[] NoteDayEdges={0x728ba1,0x728f7d,0x8c7c9f,0x998968,0x738e98};
+
     void PaintNoteCard(Graphics g,NoteEntry note,RectangleF row) {
         var card=new RectangleF(row.Left,row.Top,row.Width,NoteRowHeight+NoteBodyHeight(note)*note.Reveal);
         using(var path=Rounded(card,7))
-        using(var fill=new SolidBrush(Color.FromArgb(Blend(122,163),ThemeColor(0x36414c,0xffffff))))
-        using(var border=new Pen(Alpha(note.Expanded?Ice:Muted,note.Expanded?Mix(.35f,.28f,daylight):Mix(.24f,.21f,daylight)),1/scale)) {
+        using(var fill=new SolidBrush(Color.FromArgb(Blend(156,209),ThemeColor(NoteNightFaces[note.ToneIndex],NoteDayFaces[note.ToneIndex]))))
+        using(var border=new Pen(Alpha(note.Expanded?Ice:ThemeColor(NoteNightEdges[note.ToneIndex],NoteDayEdges[note.ToneIndex]),
+            note.Expanded?Mix(.35f,.28f,daylight):.28f),1/scale)) {
             g.FillPath(fill,path);
             g.DrawPath(border,path);
         }
@@ -26,7 +32,6 @@ sealed partial class Shelf
         var bitmap=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(bitmap)) {
             DrawPanel(g,true,false,false,true);
-
         }
         return bitmap;
     }
@@ -149,6 +154,7 @@ sealed partial class Shelf
                 DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-80,row.Top+6,27,27)),"copy",false,note.Copied,note.Copy.Enabled);
                 DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-49,row.Top+6,27,27)),"toggle",false,false,true,note.Reveal);
             }
+            DrawNotebookEmpty(g);
             g.ResetClip();
             DrawNotebookFooter(g);
         } else DrawContents(g,false);

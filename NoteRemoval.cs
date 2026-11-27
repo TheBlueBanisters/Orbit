@@ -12,22 +12,26 @@ sealed partial class Shelf
     {
         public string Id,Title,Text;
         public bool Expanded;
-        public int Index;
+        public int Index,ToneIndex;
     }
     DeletedNote lastDeletedNote;
     NoteEntry noteTapOwner;
     Point noteTapPoint;
     readonly List<NoteReturnFlight> noteReturns=new List<NoteReturnFlight>();
+    readonly Queue<string> emptyNoteRecalls=new Queue<string>();
+    bool emptyNotesAfterSatellites,emptyNoteRecallQueued;
+    Color NoteReturnAccent { get { return ThemeColor(0xffffff,0xe5c46f); } }
     bool CanRestoreNote { get { return lastDeletedNote!=null && !notebookLoadFailed && !shuttingDown; } }
 
     static XElement NoteElement(NoteEntry note) {
-        return new XElement("note",new XAttribute("id",note.Id),new XAttribute("expanded",note.Expanded),
+        return new XElement("note",new XAttribute("id",note.Id),new XAttribute("expanded",note.Expanded),new XAttribute("tone",note.ToneIndex),
             new XElement("title",note.Title),new XElement("text",note.Text));
     }
     XElement DeletedNoteElement() {
         if(lastDeletedNote==null) return null;
         return new XElement("lastDeleted",new XAttribute("index",lastDeletedNote.Index),
             new XAttribute("id",lastDeletedNote.Id),new XAttribute("expanded",lastDeletedNote.Expanded),
+            new XAttribute("tone",lastDeletedNote.ToneIndex),
             new XElement("title",lastDeletedNote.Title),new XElement("text",lastDeletedNote.Text));
     }
     void ReadDeletedNote(XElement root) {
@@ -36,13 +40,13 @@ sealed partial class Shelf
         lastDeletedNote=new DeletedNote {
             Id=(string)node.Attribute("id")??Guid.NewGuid().ToString("N"),
             Index=Math.Max(0,(int?)node.Attribute("index")??0),
-            Expanded=(bool?)node.Attribute("expanded")??false,
+            Expanded=(bool?)node.Attribute("expanded")??false,ToneIndex=(int?)node.Attribute("tone")??-1,
             Title=(string)node.Element("title")??"",Text=(string)node.Element("text")??""
         };
     }
     float NoteExtent(NoteEntry note,bool target) {
         float reveal=target?(note.Expanded?1:0):note.Reveal;
-        float amount=target?(note.Removing?0:1):note.Removal;
+        float amount=target?note.RemovalTarget:note.Removal;
         return (NoteRowHeight+NoteGap+NoteBodyHeight(note)*reveal)*amount;
     }
     NoteEntry NoteAt(Point logical) {
@@ -122,15 +126,15 @@ sealed partial class Shelf
             return rendered.Clone(pixels,PixelFormat.Format32bppPArgb);
         }
     }
-    void DeleteNote(NoteEntry note) {
-        if(notebookLoadFailed || note.Removing || !notes.Contains(note)) return;
+    bool DeleteNote(NoteEntry note) {
+        if(notebookLoadFailed || note.Removing || !notes.Contains(note)) return false;
         ResetNoteTaps();
         Rectangle bounds;
         var picture=SnapshotNote(note,out bounds);
         var previous=lastDeletedNote;
         bool wasDirty=notebookDirty;
         lastDeletedNote=new DeletedNote {
-            Id=note.Id,Title=note.Title,Text=note.Text,Expanded=note.Expanded,
+            Id=note.Id,Title=note.Title,Text=note.Text,Expanded=note.Expanded,ToneIndex=note.ToneIndex,
             Index=notes.TakeWhile(item=>item!=note).Count(item=>!item.Removing)
         };
         note.Removing=true;
@@ -138,17 +142,20 @@ sealed partial class Shelf
         if(!FlushNotebook()) {
             note.Removing=false; lastDeletedNote=previous; notebookDirty=wasDirty;
             if(picture!=null) picture.Dispose();
-            return;
+            return false;
         }
         if(note.TitleInput.Focused || note.Editor.Focused || note.Copy.Focused || note.Toggle.Focused)
             ActiveControl=addNoteButton;
         note.TitleInput.Visible=note.Editor.Visible=note.Copy.Visible=note.Toggle.Visible=false;
         if(pendingNoteFocus==note) pendingNoteFocus=null;
-        if(picture!=null) ReturnNote(note.Id,picture,bounds);
-        RequestNoteLayout();
+        SyncNotebookEditor();
+        Invalidate();
+        if(picture!=null) ReturnNote(note,picture,bounds);
+        else ReleaseNoteSpace(note);
+        return true;
     }
     void RemoveFinishedNotes() {
-        foreach(var note in notes.Where(item=>item.Removing).ToArray()) {
+        foreach(var note in notes.Where(item=>item.Removing && item.RemovalReady).ToArray()) {
             if(noteTapOwner==note) ResetNoteTaps();
             if(pendingNoteFocus==note) pendingNoteFocus=null;
             notes.Remove(note);
@@ -157,10 +164,14 @@ sealed partial class Shelf
     }
     void RestoreLastNote() {
         if(!CanRestoreNote) return;
+        CancelEmptyNoteRecall();
         if(noteLayoutMotion.Enabled) FinishNoteLayout();
         ResetNoteTaps();
         var saved=lastDeletedNote;
-        var restored=new NoteEntry(saved.Id,saved.Title,saved.Text,saved.Expanded);
+        foreach(var placeholder in notes.Where(item=>item.Removing && item.Id==saved.Id).ToArray()) {
+            notes.Remove(placeholder); placeholder.Dispose();
+        }
+        var restored=new NoteEntry(saved.Id,saved.Title,saved.Text,saved.Expanded,saved.ToneIndex);
         AttachNote(restored);
         notes.Remove(restored);
         notes.Insert(Math.Min(saved.Index,notes.Count),restored);
@@ -178,19 +189,61 @@ sealed partial class Shelf
         RevealNote(restored);
         Invalidate();
     }
-    void ReturnNote(string id,Bitmap image,Rectangle bounds) {
+    void ReleaseNoteSpace(NoteEntry note) {
+        if(shuttingDown || !note.Removing || note.RemovalReady || !notes.Contains(note)) return;
+        note.RemovalReady=true;
+        RequestNoteLayout();
+    }
+    void ReturnNote(NoteEntry note,Bitmap image,Rectangle bounds) {
+        var accent=NoteReturnAccent;
         var target=SatelliteReception(SatelliteOrigin());
         target.WaitForSatellite();
         if(!SystemInformation.IsMenuAnimationEnabled) {
             image.Dispose();
-            if(!target.IsDisposed) target.Receive(Color.White,true,false,true);
+            if(!target.IsDisposed) target.Receive(accent,true,false,true);
+            ReleaseNoteSpace(note);
+            QueueEmptyNoteRecall();
             return;
         }
-        var flight=new NoteReturnFlight(this,id,image,bounds,SatelliteOrigin(),scale);
+        var flight=new NoteReturnFlight(this,note.Id,image,bounds,SatelliteOrigin(),scale,accent);
         noteReturns.Add(flight);
         flight.Start(delegate(bool reached) {
             noteReturns.Remove(flight);
-            if(!target.IsDisposed) target.Receive(Color.White,reached,false,true);
-        });
+            if(!target.IsDisposed) target.Receive(accent,reached,false,true);
+            QueueEmptyNoteRecall();
+        },delegate { ReleaseNoteSpace(note); });
+    }
+    static bool IsEmptyNote(NoteEntry note) {
+        return string.IsNullOrWhiteSpace(note.Title) && string.IsNullOrWhiteSpace(note.Text);
+    }
+    void BeginEmptyNoteRecalls() {
+        if(!emptyNotesAfterSatellites || SatelliteCount!=0 || satelliteFlights.Count!=0 || returningSatellites.Count!=0) return;
+        emptyNotesAfterSatellites=false;
+        if(!notebookOpen) return;
+        foreach(var note in notes)
+            if(!note.Removing && IsEmptyNote(note) && !emptyNoteRecalls.Contains(note.Id)) emptyNoteRecalls.Enqueue(note.Id);
+        QueueEmptyNoteRecall();
+    }
+    void CancelEmptyNoteRecall() {
+        emptyNotesAfterSatellites=false;
+        emptyNoteRecalls.Clear();
+    }
+    void QueueEmptyNoteRecall() {
+        if(shuttingDown || emptyNoteRecalls.Count==0 || emptyNoteRecallQueued || !IsHandleCreated) return;
+        emptyNoteRecallQueued=true;
+        BeginInvoke(new Action(AdvanceEmptyNoteRecalls));
+    }
+    void AdvanceEmptyNoteRecalls() {
+        emptyNoteRecallQueued=false;
+        if(shuttingDown || !notebookOpen || SatelliteCount!=0 || satelliteFlights.Count!=0) { CancelEmptyNoteRecall(); return; }
+        if(notebookMotion.Enabled || noteLayoutMotion.Enabled || noteReturns.Count!=0 || notes.Any(note=>note.Removing)) return;
+        while(emptyNoteRecalls.Count>0) {
+            var id=emptyNoteRecalls.Dequeue();
+            var note=notes.Find(item=>item.Id==id);
+            if(note==null || note.Removing || !IsEmptyNote(note)) continue;
+            RevealNote(note);
+            if(!DeleteNote(note)) CancelEmptyNoteRecall();
+            return;
+        }
     }
 }
