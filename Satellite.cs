@@ -67,7 +67,7 @@ sealed partial class Shelf
     }
     void UpdateSatelliteButtonTimer() {
         if(!ready) return;
-        satelliteButtonFrames.Enabled=!NotebookActive && Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
+        satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
         UpdateRecyclerClock();
     }
     Rectangle SatelliteGlyphBounds() {

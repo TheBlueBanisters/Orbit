@@ -209,7 +209,7 @@ sealed partial class Shelf
     }
     [DllImport("user32.dll")] static extern bool ValidateRect(IntPtr hwnd,IntPtr rect);
     protected override void WndProc(ref Message m) {
-        if(m.Msg==0x0021 && ((m.LParam.ToInt64()>>16)&0xffff)==0x0201 && !NotebookActive && !drawerOpen) {
+        if(m.Msg==0x0021 && ((m.LParam.ToInt64()>>16)&0xffff)==0x0201 && !drawerOpen) {
             var position=PointToClient(System.Windows.Forms.Cursor.Position);
             var point=Logical(position);
             if(ClientRectangle.Contains(position) && (SatelliteHit(point) || BrandHit(point))) {
@@ -289,7 +289,7 @@ sealed partial class Shelf
         }
 
         UpdateRecyclerFrame();
-        var glyph=NotebookActive?Rectangle.Empty:SatelliteGlyphBounds();
+        var glyph=SatelliteGlyphBounds();
         var drag=NotebookActive?Rectangle.Empty:MovingItemPixels();
         var g=panelLayer.Graphics;
         g.ResetTransform();
@@ -355,7 +355,7 @@ sealed partial class Shelf
         g.DrawImageUnscaled(panelShadow,Point.Empty);
         g.Restore(pixels);
     }
-    void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook) {
+    void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook,bool headerOnly=false) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -368,8 +368,11 @@ sealed partial class Shelf
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
             g.FillPath(fill,outline); g.DrawPath(border,outline);
             var clipping=g.Save(); g.SetClip(outline);
-            if(showNotebook) DrawNotebook(g,face,composed);
-            else DrawContents(g,HeaderCenter(face.Top),drawEffects);
+            DrawHeader(g,HeaderCenter(face.Top),drawEffects);
+            if(!headerOnly) {
+                if(showNotebook) DrawNotebook(g,face,composed);
+                else DrawContents(g,drawEffects);
+            }
             DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
@@ -464,14 +467,17 @@ sealed partial class Shelf
                 new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
         }
     }
-    void DrawContents(Graphics g,float mid,bool drawEffects) {
+    void DrawHeader(Graphics g,float mid,bool drawEffects) {
         DrawBrand(g,mid);
+        DrawFlipButton(g,mid);
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawEffects);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))
         using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
         using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,PanelWidth-37+i*5,mid-1,2,2);
         DrawHeaderDivider(g);
+    }
+    void DrawContents(Graphics g,bool drawEffects) {
         if(items.Count==0 && !drawerOpen) {
             var placeholder=g.Save();
             g.TranslateTransform((PanelWidth-DefaultPanelWidth)*.5f,(PanelHeight-DefaultPanelHeight)*.5f);

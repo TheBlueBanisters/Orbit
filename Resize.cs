@@ -75,7 +75,7 @@ sealed partial class Shelf
     }
     bool BeginResize(Point client) {
         var edge=ResizeHit(client);
-        if(edge==ResizeEdge.None || shuttingDown || organizing || obstructed || exporting!=null || held!=null)
+        if(edge==ResizeEdge.None || shuttingDown || organizing || obstructed || noteLayoutMotion.Enabled || exporting!=null || held!=null)
             return false;
         SetDrawer(false);
         resizing=edge;
@@ -141,8 +141,10 @@ sealed partial class Shelf
         int oldScroll=scroll;
         var oldPositions=items.Select(i=>i.Position).ToArray();
         if(!MovePanel(target,host)) { Notify("暂时无法调整 Orbit 尺寸。"); return; }
-        preferredPanelSize=proposedPanelSize;
-        UsePanelSize(preferredPanelSize);
+        int extra=notebookOpen?Math.Max(0,PanelHeight-NotebookBaseHeight):0;
+        preferredPanelSize=new Size(proposedPanelSize.Width,Math.Max(MinimumPanelHeight,proposedPanelSize.Height-extra));
+        UsePanelSize(proposedPanelSize);
+        notebookWindowHeight=PanelHeight;
         if(!Save()) {
             preferredPanelSize=oldPreferred;
             panelSize=oldSize;

@@ -13,10 +13,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/orbit-shelf.png" width="678" alt="Orbit 的夜间暂存区，文件、文件夹和快捷方式自由放置">
+  <img src="docs/images/orbit-shelf.png" width="630" alt="Orbit 的夜间暂存区，文件、文件夹和快捷方式自由放置">
 </p>
 
-Orbit 固定在主显示器的桌面右上角。常用文件随手拖进暂存区，一次右键翻到 **Notes**，需要一直看得见的提醒则可以发射成一颗游离卫星。
+Orbit 固定在主显示器的桌面右上角。常用文件随手拖进暂存区，点击 Flip 翻到 **Notes**，需要一直看得见的提醒则可以发射成一颗游离卫星。
 
 ## 快速开始
 
@@ -41,12 +41,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 顶栏的 **整理** 按 Windows 的类型顺序摆放桌面图标，跳过 Orbit 占用的区域。省略号菜单可切换日间与夜间模式，或把面板隐藏到托盘。再次双击桌面快捷方式可唤回面板。
 
-### 右键翻到 Notes
+### 切换到 Notes
 
-在面板上右键即可翻到记事板，支持输入、粘贴和滚轮浏览。笔记会自动保存。再次右键，或点击顶栏的返回箭头，翻回暂存区。
+点击固定顶栏的 **Flip** 按钮，在暂存区和 Notes 之间切换。顶栏保持原位，下方内容平滑翻面。也可右键面板内容区切换。
+
+点击 **新建** 添加条目，直接编辑标题和正文。每条右侧的箭头独立控制折叠与展开，展开时窗口向下延伸，空间不足时可滚动浏览。点击复制图标，一键复制该条正文。内容和折叠状态自动保存，原有单篇笔记会迁为一个条目。
 
 <p align="center">
-  <img src="docs/images/orbit-notes.png" width="678" alt="Orbit 的日间记事板，带横线和演示发布清单">
+  <img src="docs/images/orbit-notes.png" width="630" alt="Orbit 的 Notes，独立展开的正文、复制和折叠按钮">
 </p>
 
 ### 发射一条游离卫星
@@ -74,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 | 内容 | 保存位置或生命周期 |
 | --- | --- |
 | 暂存入口和面板布局 | `%LOCALAPPDATA%\Orbit\shelf.xml` |
-| Notes 笔记 | `%LOCALAPPDATA%\Orbit\notes.txt` |
+| Notes 笔记 | `%LOCALAPPDATA%\Orbit\notes.xml` |
 | 游离卫星 | 本次运行期间有效，退出 Orbit 时关闭。 |
 
 暂存入口会记住原路径。原文件移动或改名后，重新拖入即可更新入口。主面板附着在 Explorer 桌面层，普通窗口可以覆盖它。

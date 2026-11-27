@@ -199,6 +199,8 @@ sealed partial class Shelf : Form
         scale=Math.Max(.1f,Math.Min(dpi,Math.Min(area.Width*.46f/DefaultPanelWidth,area.Height*.43f/DefaultPanelHeight)));
         int gap=(int)Math.Round(12*dpi-(composition?ShadowInset*scale:0));
         var size=FitPanelSize(preferredPanelSize,area,gap);
+        size.Height=NotebookPanelHeight(size.Height);
+        size=FitPanelSize(size,area,gap);
         var target=PanelScreenBounds(size,area.Right-gap,area.Top+gap);
         var host=DesktopHost();
         if(host==IntPtr.Zero) return false;
@@ -211,7 +213,7 @@ sealed partial class Shelf : Form
         return true;
     }
     void CheckLayout(int mode=1) {
-        if(shuttingDown || resizing!=ResizeEdge.None) return;
+        if(shuttingDown || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled) return;
         bool docked=DockCorner();
         int blocked=0;
         int result=docked?CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),
@@ -225,6 +227,8 @@ sealed partial class Shelf : Form
     void OrganizeIcons() {
         if(shuttingDown || resizing!=ResizeEdge.None) return;
         if(organizing) { queuedOrganizes++; return; }
+        if(notebookMotion.Enabled) FinishNotebookFlip();
+        if(noteLayoutMotion.Enabled) FinishNoteLayout();
         organizing=true;
         if(!DockCorner()) {
             organizing=false;
@@ -247,7 +251,8 @@ sealed partial class Shelf : Form
         organizeTimer.Start();
     }
     void PollDesktopTypeSort() {
-        if(shuttingDown || desktopTypeOrder==IntPtr.Zero || resizing!=ResizeEdge.None || dragging || exporting!=null) return;
+        if(shuttingDown || desktopTypeOrder==IntPtr.Zero || resizing!=ResizeEdge.None || dragging || exporting!=null ||
+            notebookMotion.Enabled || noteLayoutMotion.Enabled) return;
         organizeTimer.Stop();
         int result=DockCorner()?OrganizeDesktop(new Edges(RectangleToScreen(ClientRectangle)),
             new Edges(Screen.PrimaryScreen.WorkingArea),desktopTypeOrder):-1;
@@ -394,7 +399,7 @@ sealed partial class Shelf : Form
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
         if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
-        if(NotebookActive) return;
+        if(NotebookActive && Logical(e.Location).Y>=Header) return;
         if(e.Button==MouseButtons.Left) {
             var point=Logical(e.Location);
             brandPressed=!drawerOpen && ResizeHit(e.Location)==ResizeEdge.None && BrandHit(point);
@@ -402,7 +407,7 @@ sealed partial class Shelf : Form
             if(brandPressed) { tip.Hide(this); Invalidate(); return; }
             brandTaps.Clear();
         }
-        if(drawerOpen) return;
+        if(drawerOpen || NotebookActive) return;
         if(e.Button!=MouseButtons.Left || e.Clicks>1) return;
         var hit=Hit(e.Location);
         if(hit==null) return;
@@ -413,7 +418,6 @@ sealed partial class Shelf : Form
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         if(resizing!=ResizeEdge.None) { TrackResize(PointToScreen(e.Location)); return; }
-        if(NotebookActive) { NotebookHover(e.Location); return; }
         if(drawerOpen) { UpdateDrawerHover(Logical(e.Location)); return; }
         if(held!=null) {
             if(!shelfDragging && Math.Abs(e.X-down.X)+Math.Abs(e.Y-down.Y)<SystemInformation.DragSize.Width) return;
@@ -458,7 +462,7 @@ sealed partial class Shelf : Form
         bool overMenu=point.Y<Header && point.X>PanelWidth-45;
         bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
         bool overBrand=resize==ResizeEdge.None && BrandHit(point);
-        var hit=Hit(e.Location);
+        var hit=NotebookActive?null:Hit(e.Location);
         bool transition=hover!=hit || overMenu!=menuHover || overBrand!=brandHover;
         if(overBrand!=brandHover) {
             brandHover=overBrand;
@@ -488,10 +492,8 @@ sealed partial class Shelf : Form
             FinishResize(!RecycleEscapeDown());
             return;
         }
-        if(e.Button==MouseButtons.Right) { FlipNotebook(); return; }
-        if(NotebookActive) {
-            if(e.Button==MouseButtons.Left && notebookOpen && !notebookMotion.Enabled &&
-                NotebookReturnBox(PanelFace(composition)).Contains(Logical(e.Location))) FlipNotebook();
+        if(e.Button==MouseButtons.Right) {
+            if(Logical(e.Location).Y>=Header) FlipNotebook();
             return;
         }
         bool logoClick=e.Button==MouseButtons.Left && brandPressed;
@@ -525,7 +527,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
         base.OnMouseWheel(e);
-        if(NotebookActive) { if(notebook.Visible) notebook.ScrollWheel(e.Delta); return; }
+        if(NotebookActive) { ScrollNotes(e.Delta); return; }
         if(drawerOpen || resizing!=ResizeEdge.None) return;
         int next=ClampScroll(scroll-e.Delta/3);
         if(next==scroll) return;
@@ -535,7 +537,6 @@ sealed partial class Shelf : Form
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
         if(resizing==ResizeEdge.None) SetResizeHover(ResizeEdge.None);
-        if(NotebookActive) { Cursor=Cursors.Default; Invalidate(); return; }
         if(brandHover && resizeHover==ResizeEdge.None) Cursor=Cursors.Default;
         brandHover=brandPressed=false;
         brandTaps.Clear();

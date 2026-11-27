@@ -28,7 +28,9 @@ sealed partial class Shelf
         drawerOpen=open; drawerHover=-1; hover=null; tip.SetToolTip(this,null);
         if(open) ResetBrandInteraction();
         WatchDrawer(open?Handle:IntPtr.Zero);
-        drawerTimer.Enabled=open; Invalidate();
+        drawerTimer.Enabled=open;
+        SyncNotebookEditor();
+        Invalidate();
     }
     void ChooseTheme(string value) {
         if(theme==value) return;
