@@ -1,0 +1,196 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Linq;
+using System.Windows.Forms;
+using System.Xml.Linq;
+
+sealed partial class Shelf
+{
+    sealed class DeletedNote
+    {
+        public string Id,Title,Text;
+        public bool Expanded;
+        public int Index;
+    }
+    DeletedNote lastDeletedNote;
+    NoteEntry noteTapOwner;
+    Point noteTapPoint;
+    readonly List<NoteReturnFlight> noteReturns=new List<NoteReturnFlight>();
+    bool CanRestoreNote { get { return lastDeletedNote!=null && !notebookLoadFailed && !shuttingDown; } }
+
+    static XElement NoteElement(NoteEntry note) {
+        return new XElement("note",new XAttribute("id",note.Id),new XAttribute("expanded",note.Expanded),
+            new XElement("title",note.Title),new XElement("text",note.Text));
+    }
+    XElement DeletedNoteElement() {
+        if(lastDeletedNote==null) return null;
+        return new XElement("lastDeleted",new XAttribute("index",lastDeletedNote.Index),
+            new XAttribute("id",lastDeletedNote.Id),new XAttribute("expanded",lastDeletedNote.Expanded),
+            new XElement("title",lastDeletedNote.Title),new XElement("text",lastDeletedNote.Text));
+    }
+    void ReadDeletedNote(XElement root) {
+        var node=root.Element("lastDeleted");
+        if(node==null) return;
+        lastDeletedNote=new DeletedNote {
+            Id=(string)node.Attribute("id")??Guid.NewGuid().ToString("N"),
+            Index=Math.Max(0,(int?)node.Attribute("index")??0),
+            Expanded=(bool?)node.Attribute("expanded")??false,
+            Title=(string)node.Element("title")??"",Text=(string)node.Element("text")??""
+        };
+    }
+    float NoteExtent(NoteEntry note,bool target) {
+        float reveal=target?(note.Expanded?1:0):note.Reveal;
+        float amount=target?(note.Removing?0:1):note.Removal;
+        return (NoteRowHeight+NoteGap+NoteBodyHeight(note)*reveal)*amount;
+    }
+    NoteEntry NoteAt(Point logical) {
+        if(!notebookOpen || notebookMotion.Enabled || drawerOpen || !NoteViewport.Contains(logical)) return null;
+        return notes.FirstOrDefault(note=>!note.Removing &&
+            new RectangleF(note.Row.Left,note.Row.Top,note.Row.Width,
+                NoteRowHeight+NoteBodyHeight(note)*note.Reveal).Contains(logical));
+    }
+    void UpdateNoteAccessibility(NoteEntry note) {
+        string name=string.IsNullOrWhiteSpace(note.Title)?"新条目":note.Title;
+        note.Toggle.AccessibleName=(note.Expanded?"折叠 ":"展开 ")+name;
+        note.Toggle.AccessibleDescription="快速点按条目四次可删除";
+        note.Copy.AccessibleName="复制 "+name;
+    }
+    void ResetNoteTaps() {
+        if(noteTapOwner!=null) noteTapOwner.DeleteTaps.Clear();
+        noteTapOwner=null;
+    }
+    void BeginNoteTap(Point client) {
+        var note=NoteAt(Logical(client));
+        if(note==null) { ResetNoteTaps(); return; }
+        note.TapDown=PointToScreen(client);
+        note.TapDragged=false;
+    }
+    void AttachNoteTapGesture(NoteEntry note,Control control) {
+        control.MouseDown+=delegate(object sender,MouseEventArgs e) {
+            if(e.Button!=MouseButtons.Left) return;
+            note.TapDown=control.PointToScreen(e.Location);
+            note.TapDragged=false;
+        };
+        control.MouseMove+=delegate(object sender,MouseEventArgs e) {
+            if((e.Button&MouseButtons.Left)==0) return;
+            var point=control.PointToScreen(e.Location);
+            if(Math.Abs(point.X-note.TapDown.X)+Math.Abs(point.Y-note.TapDown.Y)>8*scale) {
+                note.TapDragged=true; ResetNoteTaps();
+            }
+        };
+        control.MouseUp+=delegate(object sender,MouseEventArgs e) {
+            if(e.Button==MouseButtons.Left && !note.TapDragged)
+                RegisterNoteTap(PointToClient(control.PointToScreen(e.Location)));
+        };
+        control.KeyDown+=delegate { ResetNoteTaps(); };
+    }
+    bool RegisterNoteTap(Point client) {
+        if(!notebookOpen || notebookMotion.Enabled || drawerOpen) return false;
+        var point=Logical(client);
+        var note=NoteAt(point);
+        if(note==null) { ResetNoteTaps(); return false; }
+        var screen=PointToScreen(client);
+        if(Math.Abs(screen.X-note.TapDown.X)+Math.Abs(screen.Y-note.TapDown.Y)>8*scale) {
+            ResetNoteTaps(); return false;
+        }
+        if(noteTapOwner!=note || Math.Abs(point.X-noteTapPoint.X)+Math.Abs(point.Y-noteTapPoint.Y)>8) {
+            ResetNoteTaps();
+            note.DeleteTaps.Clear();
+        }
+        noteTapOwner=note; noteTapPoint=point;
+        if(note.DeleteTaps.Register()) {
+            ResetNoteTaps();
+            DeleteNote(note);
+        }
+        return true;
+    }
+    Bitmap SnapshotNote(NoteEntry note,out Rectangle screen) {
+        var card=new RectangleF(note.Row.Left,note.Row.Top,note.Row.Width,
+            NoteRowHeight+NoteBodyHeight(note)*note.Reveal);
+        card=RectangleF.Intersect(card,NoteViewport);
+        var pixels=PanelPixels(card);
+        pixels.Inflate(2,2);
+        pixels=Rectangle.Intersect(pixels,ClientRectangle);
+        screen=RectangleToScreen(pixels);
+        if(pixels.Width<=0 || pixels.Height<=0) return null;
+        var layer=noteMotionLayer??panelLayer;
+        if(composition && layer!=null && layer.Available) return layer.Snapshot(pixels);
+        using(var rendered=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb)) {
+            using(var g=Graphics.FromImage(rendered)) DrawPanel(g,false,true,true);
+            return rendered.Clone(pixels,PixelFormat.Format32bppPArgb);
+        }
+    }
+    void DeleteNote(NoteEntry note) {
+        if(notebookLoadFailed || note.Removing || !notes.Contains(note)) return;
+        ResetNoteTaps();
+        Rectangle bounds;
+        var picture=SnapshotNote(note,out bounds);
+        var previous=lastDeletedNote;
+        bool wasDirty=notebookDirty;
+        lastDeletedNote=new DeletedNote {
+            Id=note.Id,Title=note.Title,Text=note.Text,Expanded=note.Expanded,
+            Index=notes.TakeWhile(item=>item!=note).Count(item=>!item.Removing)
+        };
+        note.Removing=true;
+        notebookDirty=true;
+        if(!FlushNotebook()) {
+            note.Removing=false; lastDeletedNote=previous; notebookDirty=wasDirty;
+            if(picture!=null) picture.Dispose();
+            return;
+        }
+        if(note.TitleInput.Focused || note.Editor.Focused || note.Copy.Focused || note.Toggle.Focused)
+            ActiveControl=addNoteButton;
+        note.TitleInput.Visible=note.Editor.Visible=note.Copy.Visible=note.Toggle.Visible=false;
+        if(pendingNoteFocus==note) pendingNoteFocus=null;
+        if(picture!=null) ReturnNote(note.Id,picture,bounds);
+        RequestNoteLayout();
+    }
+    void RemoveFinishedNotes() {
+        foreach(var note in notes.Where(item=>item.Removing).ToArray()) {
+            if(noteTapOwner==note) ResetNoteTaps();
+            if(pendingNoteFocus==note) pendingNoteFocus=null;
+            notes.Remove(note);
+            note.Dispose();
+        }
+    }
+    void RestoreLastNote() {
+        if(!CanRestoreNote) return;
+        if(noteLayoutMotion.Enabled) FinishNoteLayout();
+        ResetNoteTaps();
+        var saved=lastDeletedNote;
+        var restored=new NoteEntry(saved.Id,saved.Title,saved.Text,saved.Expanded);
+        AttachNote(restored);
+        notes.Remove(restored);
+        notes.Insert(Math.Min(saved.Index,notes.Count),restored);
+        lastDeletedNote=null;
+        bool wasDirty=notebookDirty;
+        notebookDirty=true;
+        if(!FlushNotebook()) {
+            notes.Remove(restored); restored.Dispose();
+            lastDeletedNote=saved; notebookDirty=wasDirty;
+            SyncNotebookEditor();
+            return;
+        }
+        foreach(var flight in noteReturns.Where(item=>item.EntryId==saved.Id).ToArray()) flight.Cancel();
+        RequestNoteLayout();
+        RevealNote(restored);
+        Invalidate();
+    }
+    void ReturnNote(string id,Bitmap image,Rectangle bounds) {
+        var target=SatelliteReception(SatelliteOrigin());
+        target.WaitForSatellite();
+        if(!SystemInformation.IsMenuAnimationEnabled) {
+            image.Dispose();
+            if(!target.IsDisposed) target.Receive(Color.White,true,false,true);
+            return;
+        }
+        var flight=new NoteReturnFlight(this,id,image,bounds,SatelliteOrigin(),scale);
+        noteReturns.Add(flight);
+        flight.Start(delegate(bool reached) {
+            noteReturns.Remove(flight);
+            if(!target.IsDisposed) target.Receive(Color.White,reached,false,true);
+        });
+    }
+}

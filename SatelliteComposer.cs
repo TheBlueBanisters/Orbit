@@ -729,6 +729,10 @@ sealed partial class Shelf
             Graphics.Flush(FlushIntention.Sync);
             return PresentShelfLayer(native,window,dirty.Left,dirty.Top,dirty.Right,dirty.Bottom);
         }
+        public Bitmap Snapshot(Rectangle area) {
+            Graphics.Flush(FlushIntention.Sync);
+            return surface.Clone(area,PixelFormat.Format32bppPArgb);
+        }
         public bool PresentViewport(IntPtr window,Size size) {
             Graphics.Flush(FlushIntention.Sync);
             return PresentShelfExtent(native,window,size.Width,size.Height);
@@ -758,6 +762,7 @@ sealed partial class Shelf
         int returning,vortexIncoming;
         float vortexFrom,vortexHold,vortexDuration;
         Color tone;
+        bool whiteArrival;
         public Point Origin { get; private set; }
         public float Zoom { get; private set; }
 
@@ -822,7 +827,7 @@ sealed partial class Shelf
             vortexHold=HandoffPauseMs; vortexDuration=available-vortexHold;
             vortexChange.Restart();
         }
-        public void Receive(Color arriving,bool reached,bool vortexPrepared) {
+        public void Receive(Color arriving,bool reached,bool vortexPrepared,bool whiteImpact=false) {
             returning--;
             if(vortexPrepared) {
                 float opacity=VortexOpacity;
@@ -834,6 +839,7 @@ sealed partial class Shelf
                 if(reached) sinceSwallow.Restart();
             } else if(reached) {
                 tone=arriving;
+                whiteArrival=whiteImpact;
                 impactHandoff.Reset();
                 sinceLanding.Restart();
             }
@@ -850,7 +856,7 @@ sealed partial class Shelf
             float fade=appearance*(1-vortex);
             if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
             float echo=(1-Smooth(Fraction(landing/340)))*impactOpacity;
-            Color accent=SatelliteLook.OrbitColor(tone);
+            Color accent=whiteArrival?Color.White:SatelliteLook.OrbitColor(tone);
             Color surfaceColor=Color.FromArgb((int)Mix(panel.R,34,.58f*echo),
                 (int)Mix(panel.G,40,.58f*echo),(int)Mix(panel.B,47,.58f*echo));
             var g=layer.Graphics;
@@ -886,7 +892,7 @@ sealed partial class Shelf
             shelf.PaintDust(g,center,alpha*.82f,pull,flow);
             if(elapsed<VortexCloseMs) shelf.PaintIntakeSurge(g,center,2.8,elapsed,SatelliteLook.WarningTone,alpha);
         }
-        static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach) {
+        public static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach) {
             float bloom=Smooth(Fraction((milliseconds+17)/51))*appearance;
             float settle=Smooth(Fraction((milliseconds-88)/246));
             float intensity=bloom*Mix(1,.38f,settle)*(1-Smooth(Fraction((milliseconds-360)/(AfterimageMs-360))));
@@ -1196,7 +1202,7 @@ sealed partial class Shelf
                         Mix(p.X,q.X,.68f)+nx*separation,Mix(p.Y,q.Y,.68f)+ny*separation);
             }
         }
-        static void PaintStreak(Graphics g,PointF[] spine,float nx,float ny,float width,Color ink) {
+        public static void PaintStreak(Graphics g,PointF[] spine,float nx,float ny,float width,Color ink) {
             int last=spine.Length-1;
             var ribbon=new PointF[spine.Length*2];
             for(int i=0;i<=last;i++) {

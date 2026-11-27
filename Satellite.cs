@@ -30,12 +30,14 @@ sealed partial class Shelf
     sealed class RecallTaps
     {
         readonly Queue<long> taps=new Queue<long>();
+        readonly int required,windowMs;
+        public RecallTaps(int required=3,int windowMs=750) { this.required=required; this.windowMs=windowMs; }
         public void Clear() { taps.Clear(); }
         public bool Register() {
             long now=Stopwatch.GetTimestamp();
-            while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*750/1000) taps.Dequeue();
+            while(taps.Count>0 && now-taps.Peek()>Stopwatch.Frequency*windowMs/1000) taps.Dequeue();
             taps.Enqueue(now);
-            if(taps.Count<3) return false;
+            if(taps.Count<required) return false;
             taps.Clear(); return true;
         }
     }
@@ -208,11 +210,7 @@ sealed partial class Shelf
         Action prepareArrival=null;
         bool vortexPrepared=false;
         if(mode==SatelliteMotion.Recall) {
-            if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
-                if(receiver!=null) receiver.Dispose();
-                receiver=new SatelliteReceiver(this,origin,scale,PanelColor,Ice,LineColor,satelliteButtonClock);
-            }
-            destination=receiver;
+            destination=SatelliteReception(origin);
             destination.WaitForSatellite();
             bool overdue=item!=null && item.Expired;
             if(recallingAll) {
@@ -233,6 +231,13 @@ sealed partial class Shelf
             finish();
             QueueNextSatelliteRecall();
         },prepareArrival);
+    }
+    SatelliteReceiver SatelliteReception(Point origin) {
+        if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
+            if(receiver!=null) receiver.Dispose();
+            receiver=new SatelliteReceiver(this,origin,scale,PanelColor,Ice,LineColor,satelliteButtonClock);
+        }
+        return receiver;
     }
     void RefreshSatellites() {
         foreach(var draft in drafts) draft.RefreshAppearance();

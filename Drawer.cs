@@ -8,7 +8,7 @@ sealed partial class Shelf
 {
     readonly Image brandMark=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Mark"));
     readonly Timer drawerTimer=new Timer { Interval=45 };
-    static readonly Rectangle drawerBounds=new Rectangle(190,50,220,110);
+    static readonly Rectangle drawerBounds=new Rectangle(190,50,220,134);
     int DrawerOffset { get { return PanelWidth-DefaultPanelWidth; } }
     static readonly string[] themes={"day","night"};
     static readonly string[] themeLabels={"日间","夜间"};
@@ -47,7 +47,7 @@ sealed partial class Shelf
         return new Rectangle(200,109+(index-2)*23,200,23);
     }
     static int DrawerHit(Point p) {
-        for(int i=0;i<4;i++) if(DrawerAction(i).Contains(p)) return i;
+        for(int i=0;i<5;i++) if(DrawerAction(i).Contains(p)) return i;
         return -1;
     }
     void UpdateDrawerHover(Point p) {
@@ -60,10 +60,12 @@ sealed partial class Shelf
         p.Offset(-DrawerOffset,0);
         int action=DrawerHit(p);
         if(action>=0 && action<2) { ChooseTheme(themes[action]); return; }
+        if(action==2 && !CanRestoreNote) return;
         if(action<0 && drawerBounds.Contains(p)) return;
         SetDrawer(false);
-        if(action==2) Hide();
-        if(action==3) Close();
+        if(action==2) RestoreLastNote();
+        if(action==3) Hide();
+        if(action==4) Close();
     }
     void DrawDrawer(Graphics g) {
         using(var veil=new LinearGradientBrush(new Rectangle(0,Header,PanelWidth,PanelHeight-Header),
@@ -97,14 +99,19 @@ sealed partial class Shelf
             TextLine(g,themeLabels[i],"Microsoft YaHei UI",11,active?Ice:Muted,DrawerAction(i),StringAlignment.Center);
         }
         using(var divider=new Pen(Color.FromArgb(22,LineColor),1/scale)) g.DrawLine(divider,203,104,397,104);
-        for(int i=2;i<=3;i++) {
+        for(int i=2;i<=4;i++) {
             var box=DrawerAction(i);
-            if(drawerHover==i) using(var row=Rounded(box,6))
+            bool enabled=i!=2 || CanRestoreNote;
+            if(enabled && drawerHover==i) using(var row=Rounded(box,6))
             using(var fill=new SolidBrush(Color.FromArgb(17,LineColor))) g.FillPath(fill,row);
             float y=box.Top+box.Height/2f;
-            using(var pen=new Pen(i==3?Muted:Ice,1.25f)) {
+            Color rowInk=enabled?(i==4?Muted:Ink):Alpha(Muted,.45f);
+            using(var pen=new Pen(enabled?(i==4?Muted:Ice):Alpha(Muted,.45f),1.25f)) {
                 pen.StartCap=pen.EndCap=LineCap.Round; pen.LineJoin=LineJoin.Round;
                 if(i==2) {
+                    g.DrawArc(pen,210,y-5,11,11,-155,285);
+                    g.DrawLines(pen,new[]{new PointF(208,y-1),new PointF(209,y-6),new PointF(214,y-5)});
+                } else if(i==3) {
                     g.DrawLines(pen,new[]{new PointF(208,y+2),new PointF(208,y+5),new PointF(222,y+5),new PointF(222,y+2)});
                     g.DrawLine(pen,215,y-7,215,y+1);
                     g.DrawLines(pen,new[]{new PointF(212,y-2),new PointF(215,y+1),new PointF(218,y-2)});
@@ -112,7 +119,7 @@ sealed partial class Shelf
                     g.DrawArc(pen,209,y-6,12,12,-59,298); g.DrawLine(pen,215,y-8,215,y-1);
                 }
             }
-            TextLine(g,i==2?"隐藏到托盘":"退出 Orbit","Microsoft YaHei UI",12,i==2?Ink:Muted,
+            TextLine(g,i==2?"恢复上一条日志":i==3?"隐藏到托盘":"退出 Orbit","Microsoft YaHei UI",12,rowInk,
                 new RectangleF(235,box.Y,150,box.Height),StringAlignment.Near);
         }
         g.Restore(placement);

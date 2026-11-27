@@ -399,7 +399,10 @@ sealed partial class Shelf : Form
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
         if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
-        if(NotebookActive && Logical(e.Location).Y>=Header) return;
+        if(NotebookActive && Logical(e.Location).Y>=Header) {
+            if(e.Button==MouseButtons.Left) BeginNoteTap(e.Location);
+            return;
+        }
         if(e.Button==MouseButtons.Left) {
             var point=Logical(e.Location);
             brandPressed=!drawerOpen && ResizeHit(e.Location)==ResizeEdge.None && BrandHit(point);
@@ -497,6 +500,7 @@ sealed partial class Shelf : Form
             return;
         }
         if(e.Button==MouseButtons.Left && ClickMovingNote(e.Location)) return;
+        if(e.Button==MouseButtons.Left && RegisterNoteTap(e.Location)) return;
         bool logoClick=e.Button==MouseButtons.Left && brandPressed;
         bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
         if(e.Button==MouseButtons.Left) brandPressed=toolbarPressed=false;

@@ -12,7 +12,10 @@ sealed partial class Shelf
     {
         public readonly string Id;
         public string Title,Text;
-        public bool Expanded,Copied;
+        public bool Expanded,Copied,Removing,TapDragged;
+        public Point TapDown;
+        public readonly RecallTaps DeleteTaps=new RecallTaps(4,1000);
+        public float Removal=1,RemovalFrom=1;
         public float Reveal,From,BodyHeight=98;
         public bool MeasureDirty=true;
         public Bitmap MotionTitle,MotionBody;

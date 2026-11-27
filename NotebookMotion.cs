@@ -22,11 +22,11 @@ sealed partial class Shelf
         if(note.Reveal>.01f) using(var line=new Pen(Alpha(LineColor,.08f*note.Reveal),1/scale))
             g.DrawLine(line,row.Left+12,row.Bottom,row.Right-12,row.Bottom);
     }
-    Bitmap CaptureNotebookChrome(bool heading=true) {
+    Bitmap CaptureNotebookChrome() {
         var bitmap=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(bitmap)) {
             DrawPanel(g,true,false,false,true);
-            if(notebookOpen && heading) DrawNotebookHeading(g);
+
         }
         return bitmap;
     }
@@ -41,6 +41,7 @@ sealed partial class Shelf
         noteLayoutSuspended=true;
         if(!notebookOpen) return;
         foreach(var note in notes) {
+            if(note.Removing) continue;
             note.MotionTitle=new Bitmap((int)Math.Ceiling(note.Row.Width*scale),(int)Math.Ceiling(NoteRowHeight*scale),
                 PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(note.MotionTitle)) {
@@ -84,10 +85,11 @@ sealed partial class Shelf
     }
     void UpdateNoteMotionRows() {
         if(!notebookOpen) return;
+        addNoteButton.Bounds=NotePixels(NoteAddBounds);
         float y=NoteListTop-noteScroll;
         foreach(var note in notes) {
             note.Row=new RectangleF(18,y,PanelWidth-36,NoteRowHeight);
-            y+=NoteRowHeight+NoteGap+NoteBodyHeight(note)*note.Reveal;
+            y+=NoteExtent(note,false);
         }
     }
     bool ClickMovingNote(Point client) {
@@ -95,6 +97,7 @@ sealed partial class Shelf
         var point=Logical(client);
         if(!NoteViewport.Contains(point)) return false;
         foreach(var note in notes) {
+            if(note.Removing) continue;
             if(new RectangleF(PanelWidth-80,note.Row.Top+6,27,27).Contains(point)) { CopyNote(note); return true; }
             if(new RectangleF(PanelWidth-49,note.Row.Top+6,27,27).Contains(point)) {
                 ToggleNote(note);
@@ -130,6 +133,7 @@ sealed partial class Shelf
             g.SetClip(NoteViewport);
             foreach(var note in notes) {
                 var row=note.Row;
+                if(note.Removing) continue;
                 if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top) continue;
                 PaintNoteCard(g,note,row);
                 var raster=g.Save();
@@ -145,6 +149,8 @@ sealed partial class Shelf
                 DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-80,row.Top+6,27,27)),"copy",false,note.Copied,note.Copy.Enabled);
                 DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-49,row.Top+6,27,27)),"toggle",false,false,true,note.Reveal);
             }
+            g.ResetClip();
+            DrawNotebookFooter(g);
         } else DrawContents(g,false);
         return noteMotionLayer.PresentViewport(Handle,ClientSize);
     }
