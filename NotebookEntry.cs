@@ -13,7 +13,9 @@ sealed partial class Shelf
         public readonly string Id;
         public string Title,Text;
         public bool Expanded,Copied;
-        public float Reveal,From;
+        public float Reveal,From,BodyHeight=98;
+        public bool MeasureDirty=true;
+        public Bitmap MotionTitle,MotionBody;
         public RectangleF Row;
         public NotebookEditor TitleInput,Editor;
         public NotebookAction Copy,Toggle;
@@ -21,7 +23,12 @@ sealed partial class Shelf
             Id=id; Title=title; Text=text; Expanded=expanded;
             Reveal=From=expanded?1:0;
         }
+        public void ReleaseMotion() {
+            if(MotionTitle!=null) { MotionTitle.Dispose(); MotionTitle=null; }
+            if(MotionBody!=null) { MotionBody.Dispose(); MotionBody=null; }
+        }
         public void Dispose() {
+            ReleaseMotion();
             TitleInput.Dispose(); Editor.Dispose(); Copy.Dispose(); Toggle.Dispose();
         }
     }

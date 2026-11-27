@@ -25,6 +25,10 @@ sealed partial class Shelf
     }
     void SetDrawer(bool open) {
         if(drawerOpen==open) return;
+        if(open) {
+            if(notebookMotion.Enabled) FinishNotebookFlip();
+            if(noteLayoutMotion.Enabled) FinishNoteLayout();
+        }
         drawerOpen=open; drawerHover=-1; hover=null; tip.SetToolTip(this,null);
         if(open) ResetBrandInteraction();
         WatchDrawer(open?Handle:IntPtr.Zero);

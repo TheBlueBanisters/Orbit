@@ -496,6 +496,7 @@ sealed partial class Shelf : Form
             if(Logical(e.Location).Y>=Header) FlipNotebook();
             return;
         }
+        if(e.Button==MouseButtons.Left && ClickMovingNote(e.Location)) return;
         bool logoClick=e.Button==MouseButtons.Left && brandPressed;
         bool toolbarClick=e.Button==MouseButtons.Left && toolbarPressed;
         if(e.Button==MouseButtons.Left) brandPressed=toolbarPressed=false;

@@ -218,6 +218,11 @@ sealed partial class Shelf
                 return;
             }
         }
+        if(m.Msg==0x020a && NotebookActive && !drawerOpen) {
+            ScrollNotes((short)(m.WParam.ToInt64()>>16));
+            m.Result=IntPtr.Zero;
+            return;
+        }
         if(m.Msg==0x8029) { SetDrawer(false); return; }
         if(m.Msg==HotKeyMessage && m.WParam.ToInt32()==ResizeEscapeId) {
             if(resizeEscapeRegistered) FinishResize(false);
@@ -237,7 +242,7 @@ sealed partial class Shelf
     void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
         panelDirty|=!effectsOnly;
-        if(queued || notebookMotion.Enabled) return;
+        if(queued || notebookMotion.Enabled || noteLayoutMotion.Enabled) return;
         queued=true;
         BeginInvoke(new Action(PaintLayeredPanel));
     }
@@ -271,6 +276,11 @@ sealed partial class Shelf
     void PaintLayeredPanel() {
         queued=false;
         if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
+        if(noteLayoutMotion.Enabled && noteMotionLayer!=null) {
+            queued=false;
+            if(!PresentNoteLayout()) FinishNoteLayout();
+            return;
+        }
         if(panelBackdrop==null || panelBackdrop.Size!=ClientSize) {
             ReleasePanelSurface();
             panelLayer=new CapsuleLayer(ClientSize);

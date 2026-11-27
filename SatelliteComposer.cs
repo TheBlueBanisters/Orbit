@@ -709,6 +709,7 @@ sealed partial class Shelf
         [DllImport("OrbitLayout.dll")] static extern bool MoveSatelliteLayer(IntPtr layer,IntPtr window,int x,int y);
         [DllImport("OrbitLayout.dll")] static extern bool PresentShelfLayer(IntPtr layer,IntPtr window,int left,int top,int right,int bottom);
         [DllImport("OrbitLayout.dll")] static extern void FreeSatelliteLayer(IntPtr layer);
+        [DllImport("OrbitLayout.dll")] static extern bool PresentShelfExtent(IntPtr layer,IntPtr window,int width,int height);
         IntPtr native;
         readonly Bitmap surface;
         public readonly Graphics Graphics;
@@ -727,6 +728,10 @@ sealed partial class Shelf
         public bool Present(IntPtr window,Rectangle dirty) {
             Graphics.Flush(FlushIntention.Sync);
             return PresentShelfLayer(native,window,dirty.Left,dirty.Top,dirty.Right,dirty.Bottom);
+        }
+        public bool PresentViewport(IntPtr window,Size size) {
+            Graphics.Flush(FlushIntention.Sync);
+            return PresentShelfExtent(native,window,size.Width,size.Height);
         }
         public void Dispose() {
             if(native==IntPtr.Zero) return;
