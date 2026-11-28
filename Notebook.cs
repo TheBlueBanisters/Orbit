@@ -509,9 +509,13 @@ sealed partial class Shelf
             StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
         }) {
             const float radius=7.4f;
-            g.DrawArc(pen,-radius,-radius,2*radius,2*radius,-20,290);
-            g.DrawLines(pen,new[]{new PointF(-3.2f,-radius-2.1f),new PointF(0,-radius),
-                new PointF(-3.2f,-radius+2.1f)});
+            for(int i=0;i<2;i++) {
+                var arrow=g.Save();
+                g.RotateTransform(180*i);
+                g.DrawArc(pen,-radius,-radius,2*radius,2*radius,-135,135);
+                g.DrawLine(pen,radius,0,radius-2.65f,-2.65f);
+                g.Restore(arrow);
+            }
         }
         g.Restore(state);
     }
