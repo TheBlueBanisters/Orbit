@@ -18,6 +18,8 @@ sealed partial class Shelf
     Color Ice { get { return ThemeColor(0x9eccef,0x21677e); } }
     Color LineColor { get { return ThemeColor(0xffffff,0x000000); } }
     Color WordmarkInk { get { return ThemeColor(0xe1ebf0,0x56616a); } }
+    Color HeaderAccent { get { return ThemeColor(0x70dbe9,0x187f91); } }
+    Color HeaderGlow { get { return ThemeColor(0x49d7e6,0x31c3d0); } }
 
     const int Layered=0x80000;
     readonly ToolStripMenuItem themeMenu=new ToolStripMenuItem("颜色模式");
@@ -444,12 +446,13 @@ sealed partial class Shelf
     void DrawHeaderActionPlate(Graphics g,RectangleF bounds,bool hover,bool pressed=false) {
         if(!hover && !pressed) return;
         using(var shape=Rounded(bounds,9))
-        using(var fill=new SolidBrush(Alpha(LineColor,pressed?.12f:.08f))) g.FillPath(fill,shape);
+        using(var fill=new SolidBrush(Alpha(HeaderAccent,pressed?.16f:.10f))) g.FillPath(fill,shape);
     }
     void DrawOrganizeButton(Graphics g,float mid) {
         float x=PanelWidth-136;
         DrawHeaderActionPlate(g,new RectangleF(x-15.5f,mid-15,31,30),organizeHover);
-        using(var mark=new Pen(Ice,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+        foreach(float width in new[]{3.8f,1.35f})
+        using(var mark=new Pen(width>2?Alpha(HeaderGlow,Mix(.17f,.13f,daylight)):HeaderAccent,width) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
             g.DrawLine(mark,x-7,mid-5,x+7,mid-5);
             g.DrawLine(mark,x-7,mid,x+3,mid);
             g.DrawLine(mark,x-7,mid+5,x-1,mid+5);
@@ -507,8 +510,13 @@ sealed partial class Shelf
         DrawOrganizeButton(g,mid);
         DrawSatelliteButton(g,mid,drawEffects);
         if(menuAlpha>0 || drawerOpen) using(var p=Rounded(new RectangleF(PanelWidth-46,mid-15,31,30),9))
-        using(var fill=new SolidBrush(Color.FromArgb((int)(23*(drawerOpen?1:menuAlpha)),LineColor))) g.FillPath(fill,p);
-        using(var brush=new SolidBrush(Ink)) for(int i=0;i<3;i++) g.FillEllipse(brush,PanelWidth-37+i*5,mid-1,2,2);
+        using(var fill=new SolidBrush(Alpha(HeaderAccent,.10f*(drawerOpen?1:menuAlpha)))) g.FillPath(fill,p);
+        using(var glow=new SolidBrush(Alpha(HeaderGlow,Mix(.17f,.13f,daylight))))
+        using(var brush=new SolidBrush(HeaderAccent)) for(int i=0;i<3;i++) {
+            float x=PanelWidth-36+i*5;
+            g.FillEllipse(glow,x-2.4f,mid-2.4f,4.8f,4.8f);
+            g.FillEllipse(brush,x-1.1f,mid-1.1f,2.2f,2.2f);
+        }
         DrawHeaderDivider(g);
     }
     void DrawContents(Graphics g,bool drawEffects) {

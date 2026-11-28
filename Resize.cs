@@ -18,7 +18,15 @@ sealed partial class Shelf
     ResizeGuide leftGuide,bottomGuide;
     Point resizeDown;
     Rectangle resizeStart,resizeWork;
-    Size proposedPanelSize;
+    Size proposedPanelSize,resizeInitialSize;
+    int preferredNotebookHeight=DefaultPanelHeight,savedNotebookHeight,savedNotebookBaseHeight=DefaultPanelHeight;
+    bool savedNotebookCompact;
+    int RememberedNotebookHeight {
+        get { return notebookOpen && noteLayoutMotion.Enabled?(int)Math.Round(noteHeightTo):notebookWindowHeight; }
+    }
+    bool NotebookSizeDirty {
+        get { return RememberedNotebookHeight!=savedNotebookHeight || preferredNotebookHeight!=savedNotebookBaseHeight || notebookCompact!=savedNotebookCompact; }
+    }
     bool resizeEscapeRegistered;
 
     int PanelWidth { get { return panelSize.Width; } }
@@ -29,6 +37,11 @@ sealed partial class Shelf
         if(!int.TryParse((string)root.Attribute("panelWidth"),out width)) width=DefaultPanelWidth;
         if(!int.TryParse((string)root.Attribute("panelHeight"),out height)) height=DefaultPanelHeight;
         preferredPanelSize=panelSize=new Size(Math.Max(MinimumPanelWidth,width),Math.Max(MinimumPanelHeight,height));
+        int notesHeight,notesBase; bool compact;
+        notebookWindowHeight=int.TryParse((string)root.Attribute("notebookHeight"),out notesHeight) && notesHeight>=MinimumPanelHeight?notesHeight:0;
+        preferredNotebookHeight=int.TryParse((string)root.Attribute("notebookBaseHeight"),out notesBase)?Math.Max(MinimumPanelHeight,notesBase):preferredPanelSize.Height;
+        notebookCompact=bool.TryParse((string)root.Attribute("notebookCompact"),out compact) && compact;
+        savedNotebookHeight=notebookWindowHeight; savedNotebookBaseHeight=preferredNotebookHeight; savedNotebookCompact=notebookCompact;
     }
     Size FitPanelSize(Size wanted,Rectangle work,int gap) {
         int limitW=Math.Max(MinimumPanelWidth,(int)Math.Floor((work.Width-2*gap)/scale));
@@ -82,7 +95,7 @@ sealed partial class Shelf
         resizeDown=PointToScreen(client);
         resizeStart=RectangleToScreen(ClientRectangle);
         resizeWork=Screen.PrimaryScreen.WorkingArea;
-        proposedPanelSize=panelSize;
+        proposedPanelSize=resizeInitialSize=panelSize;
         toolbarPressed=false;
         ResetBrandInteraction();
         tip.Hide(this);
@@ -94,7 +107,7 @@ sealed partial class Shelf
     }
     void TrackResize(Point pointer) {
         if(RecycleEscapeDown()) { FinishResize(false); return; }
-        var next=panelSize;
+        var next=resizeInitialSize;
         if((resizing&ResizeEdge.Left)!=0) next.Width-=(int)Math.Round((pointer.X-resizeDown.X)/scale);
         if((resizing&ResizeEdge.Bottom)!=0) next.Height+=(int)Math.Round((pointer.Y-resizeDown.Y)/scale);
         next=FitPanelSize(next,resizeWork,resizeWork.Right-resizeStart.Right);
@@ -138,6 +151,8 @@ sealed partial class Shelf
         }
         var oldPreferred=preferredPanelSize;
         var oldSize=panelSize;
+        int oldNotesBase=preferredNotebookHeight,oldNotesHeight=notebookWindowHeight;
+        bool oldCompact=notebookCompact;
         int oldScroll=scroll;
         var oldPositions=items.Select(i=>i.Position).ToArray();
         var transition=PreparePanelResizeMotion();
@@ -145,12 +160,15 @@ sealed partial class Shelf
             if(transition!=null) transition.Dispose();
             Notify("暂时无法调整 Orbit 尺寸。"); return;
         }
-        int extra=notebookOpen?Math.Max(0,PanelHeight-NotebookBaseHeight):0;
-        preferredPanelSize=new Size(proposedPanelSize.Width,Math.Max(MinimumPanelHeight,proposedPanelSize.Height-extra));
+        preferredPanelSize=new Size(proposedPanelSize.Width,notebookOpen?oldPreferred.Height:proposedPanelSize.Height);
+        if(notebookOpen) {
+            notebookWindowHeight=proposedPanelSize.Height;
+            if(proposedPanelSize.Height!=oldSize.Height) { preferredNotebookHeight=proposedPanelSize.Height; notebookCompact=false; }
+        }
         UsePanelSize(proposedPanelSize);
-        notebookWindowHeight=PanelHeight;
         if(!Save()) {
             preferredPanelSize=oldPreferred;
+            preferredNotebookHeight=oldNotesBase; notebookWindowHeight=oldNotesHeight; notebookCompact=oldCompact;
             panelSize=oldSize;
             for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
             MovePanel(resizeStart,host);
@@ -158,7 +176,6 @@ sealed partial class Shelf
             RefreshItemLayout();
             if(transition!=null) { transition.Dispose(); transition=null; }
         } else {
-            notebookCompact=false;
             CancelEmptyNoteRecall();
         }
         UpdateMask(true);

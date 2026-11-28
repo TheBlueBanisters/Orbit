@@ -107,9 +107,9 @@ sealed partial class Shelf
         DrawFlipButtonGlyph(g,mid);
         DrawSatelliteButtonGlyph(g,mid);
     }
-    static void PaintSatelliteGlyph(Graphics g,PointF center,double seconds,Color stroke,Color core,float expansion=0) {
+    static void PaintSatelliteGlyph(Graphics g,PointF center,double seconds,Color stroke,Color core,float expansion=0,float width=1.35f) {
         float outer=8+1.7f*expansion,inner=4.3f+.7f*expansion;
-        using(var mark=new Pen(stroke,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
+        using(var mark=new Pen(stroke,width) { StartCap=LineCap.Round,EndCap=LineCap.Round }) {
             g.DrawArc(mark,center.X-outer,center.Y-outer,2*outer,2*outer,35+(float)(seconds*38%360),270);
             g.DrawArc(mark,center.X-inner,center.Y-inner,2*inner,2*inner,200-(float)(seconds*25%360),270);
         }
@@ -117,9 +117,10 @@ sealed partial class Shelf
     }
     void DrawSatelliteButtonGlyph(Graphics g,float mid) {
         if(RecyclerVisible) { PaintRecycler(g,mid); return; }
-        PaintSatelliteGlyph(g,new PointF(SatelliteButtonCenter,mid),
-            HeaderAnimationSeconds,
-            SatelliteCount>=SatelliteLimit?Muted:Ice,Ice);
+        var center=new PointF(SatelliteButtonCenter,mid);
+        float opacity=SatelliteCount>=SatelliteLimit?.45f:1;
+        PaintSatelliteGlyph(g,center,HeaderAnimationSeconds,Alpha(HeaderGlow,Mix(.17f,.13f,daylight)*opacity),Color.Transparent,0,3.8f);
+        PaintSatelliteGlyph(g,center,HeaderAnimationSeconds,Alpha(HeaderAccent,opacity),Alpha(HeaderAccent,opacity));
     }
     void DrawSatelliteButton(Graphics g,float mid,bool drawGlyph) {
         var c=new PointF(SatelliteButtonCenter,mid);
@@ -266,7 +267,7 @@ sealed partial class Shelf
     SatelliteReceiver SatelliteReception(Point origin) {
         if(receiver==null || receiver.IsDisposed || receiver.Origin!=origin || receiver.Zoom!=scale) {
             if(receiver!=null) receiver.Dispose();
-            receiver=new SatelliteReceiver(this,origin,scale,PanelColor,Ice,LineColor);
+            receiver=new SatelliteReceiver(this,origin,scale,PanelColor,HeaderAccent,LineColor);
         }
         return receiver;
     }

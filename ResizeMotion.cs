@@ -79,9 +79,7 @@ sealed partial class Shelf
             resizeMotionTarget=target; resizeMotionHost=host;
             resizeMotionSurface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(resizeMotionSurface)) DrawPanel(g,true,false,false,true,false);
-            resizeMotionLayer=new CapsuleLayer(new Size(
-                Math.Max((int)Math.Round(before.Size.Width*scale),Width),
-                Math.Max((int)Math.Round(before.Size.Height*scale),Height)));
+            resizeMotionLayer=new CapsuleLayer(ClientSize);
             if(!resizeMotionLayer.Available) { FinishPanelResizeMotion(); return; }
             resizeMotionFocus=ActiveControl!=null && ActiveControl.Focused?ActiveControl:null;
             float distance=Math.Max(Math.Abs(before.Size.Width-PanelWidth),Math.Abs(before.Size.Height-PanelHeight));
@@ -103,8 +101,7 @@ sealed partial class Shelf
     }
     void ApplyResizeLayout(float progress) {
         var a=resizeMotionFrom; var b=resizeMotionTo;
-        panelSize=new Size((int)Math.Round(Mix(a.Size.Width,b.Size.Width,progress)),
-            (int)Math.Round(Mix(a.Size.Height,b.Size.Height,progress)));
+        // The native bounds are committed once; only cached content reflows here.
         scroll=(int)Math.Round(Mix(a.Scroll,b.Scroll,progress));
         noteScroll=(int)Math.Round(Mix(a.NoteScroll,b.NoteScroll,progress));
         for(int i=0;i<items.Count && i<a.Items.Count && i<b.Items.Count;i++)
@@ -114,7 +111,7 @@ sealed partial class Shelf
             var from=a.Notes[i]; var to=b.Notes[i];
             if(from.Note!=to.Note) continue;
             to.Note.Row=new RectangleF(Mix(from.Row.Left,to.Row.Left,progress),Mix(from.Row.Top,to.Row.Top,progress),
-                Mix(from.Row.Width,to.Row.Width,progress),NoteRowHeight);
+                to.Row.Width,NoteRowHeight);
             to.Note.BodyHeight=Mix(from.Height,to.Height,progress);
         }
     }
@@ -125,16 +122,7 @@ sealed partial class Shelf
         if(phase>=1) { FinishPanelResizeMotion(); return; }
         resizeMotionProgress=1-(float)Math.Pow(1-phase,3);
         ApplyResizeLayout(resizeMotionProgress);
-        var bounds=PanelScreenBounds(panelSize,resizeMotionTarget.Right,resizeMotionTarget.Top);
-        if(!MovePanel(bounds,resizeMotionHost) || !PresentPanelResizeMotion()) FinishPanelResizeMotion();
-    }
-    static void PaintResizeSurface(Graphics g,Bitmap image,Size target,int corner) {
-        int edge=Math.Min(corner,Math.Min(Math.Min(image.Width,image.Height),Math.Min(target.Width,target.Height))/3);
-        int[] sx={0,edge,image.Width-edge,image.Width},sy={0,edge,image.Height-edge,image.Height};
-        int[] dx={0,edge,target.Width-edge,target.Width},dy={0,edge,target.Height-edge,target.Height};
-        for(int y=0;y<3;y++) for(int x=0;x<3;x++)
-            g.DrawImage(image,new Rectangle(dx[x],dy[y],dx[x+1]-dx[x],dy[y+1]-dy[y]),
-                new Rectangle(sx[x],sy[y],sx[x+1]-sx[x],sy[y+1]-sy[y]),GraphicsUnit.Pixel);
+        if(!PresentPanelResizeMotion()) FinishPanelResizeMotion();
     }
     void PaintResizeText(Graphics g,Bitmap image,float x,float y,float opacity) {
         if(image==null || opacity<=.002f) return;
@@ -178,7 +166,7 @@ sealed partial class Shelf
         var g=resizeMotionLayer.Graphics;
         g.ResetTransform(); g.ResetClip(); g.CompositingMode=CompositingMode.SourceCopy;
         g.Clear(Color.Transparent); g.InterpolationMode=InterpolationMode.NearestNeighbor; g.PixelOffsetMode=PixelOffsetMode.Half;
-        PaintResizeSurface(g,resizeMotionSurface,ClientSize,(int)Math.Ceiling(24*scale));
+        g.DrawImageUnscaled(resizeMotionSurface,Point.Empty);
         g.CompositingMode=CompositingMode.SourceOver;
         SatelliteLook.Setup(g,scale);
         g.InterpolationMode=InterpolationMode.HighQualityBilinear;
@@ -193,8 +181,9 @@ sealed partial class Shelf
         bool hadState=resizeMotionTo!=null;
         if(hadState) {
             ApplyResizeLayout(1);
-            notebookWindowHeight=PanelHeight;
-            if(IsHandleCreated && GetParent(Handle)==resizeMotionHost) MovePanel(resizeMotionTarget,resizeMotionHost);
+            if(notebookOpen) notebookWindowHeight=PanelHeight;
+            if(IsHandleCreated && GetParent(Handle)==resizeMotionHost && RectangleToScreen(ClientRectangle)!=resizeMotionTarget)
+                MovePanel(resizeMotionTarget,resizeMotionHost);
         }
         if(resizeMotionFrom!=null) { resizeMotionFrom.Dispose(); resizeMotionFrom=null; }
         if(resizeMotionTo!=null) { resizeMotionTo.Dispose(); resizeMotionTo=null; }

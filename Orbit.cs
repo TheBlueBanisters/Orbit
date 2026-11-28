@@ -153,9 +153,12 @@ sealed partial class Shelf : Form
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             var root=new XElement("orbit",new XAttribute("theme",theme),
                 new XAttribute("panelWidth",preferredPanelSize.Width),new XAttribute("panelHeight",preferredPanelSize.Height),
+                new XAttribute("notebookHeight",RememberedNotebookHeight),new XAttribute("notebookBaseHeight",preferredNotebookHeight),
+                new XAttribute("notebookCompact",notebookCompact),
                 items.Select(i=>new XElement("entry",new XAttribute("x",i.Position.X),new XAttribute("y",i.Position.Y),i.Path)));
             root.Save(file+".tmp");
             if(File.Exists(file)) File.Replace(file+".tmp",file,file+".bak"); else File.Move(file+".tmp",file);
+            savedNotebookHeight=RememberedNotebookHeight; savedNotebookBaseHeight=preferredNotebookHeight; savedNotebookCompact=notebookCompact;
             return true;
         } catch(Exception ex) { Notify("保存失败："+ex.Message); return false; }
     }
@@ -311,6 +314,7 @@ sealed partial class Shelf : Form
         if(e.Cancel) return;
         FinishPanelResizeMotion();
         if(!FlushNotebook() && e.CloseReason==CloseReason.UserClosing) { e.Cancel=true; return; }
+        if(NotebookSizeDirty) { notebookWindowHeight=RememberedNotebookHeight; Save(); }
         StopDesktopLayout();
         FinishResize(false);
         UpdateMask(false);
@@ -401,7 +405,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
-        if(panelResizeFrames.Enabled) { FinishPanelResizeMotion(); return; }
+        if(panelResizeFrames.Enabled) FinishPanelResizeMotion();
         if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
         if(NotebookActive && Logical(e.Location).Y>=Header) {
             if(e.Button==MouseButtons.Left) BeginNoteTap(e.Location);
