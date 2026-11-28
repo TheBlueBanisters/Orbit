@@ -513,7 +513,7 @@ sealed partial class Shelf
                 var arrow=g.Save();
                 g.RotateTransform(180*i);
                 g.DrawArc(pen,-radius,-radius,2*radius,2*radius,-135,135);
-                g.DrawLine(pen,radius,0,radius-2.65f,-2.65f);
+                g.DrawLine(pen,radius,0,radius+1.35f,-2.0f);
                 g.Restore(arrow);
             }
         }
