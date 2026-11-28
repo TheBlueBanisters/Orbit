@@ -242,7 +242,7 @@ sealed partial class Shelf
     void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
         panelDirty|=!effectsOnly;
-        if(queued || notebookMotion.Enabled || noteLayoutMotion.Enabled) return;
+        if(queued || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         queued=true;
         BeginInvoke(new Action(PaintLayeredPanel));
     }
@@ -276,6 +276,10 @@ sealed partial class Shelf
     void PaintLayeredPanel() {
         queued=false;
         if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
+        if(panelResizeFrames.Enabled && resizeMotionLayer!=null) {
+            if(!PresentPanelResizeMotion()) FinishPanelResizeMotion();
+            return;
+        }
         if(noteLayoutMotion.Enabled && noteMotionLayer!=null) {
             queued=false;
             if(!PresentNoteLayout()) FinishNoteLayout();
@@ -382,7 +386,7 @@ sealed partial class Shelf
         g.DrawImageUnscaled(panelShadow,Point.Empty);
         g.Restore(pixels);
     }
-    void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook,bool headerOnly=false) {
+    void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook,bool headerOnly=false,bool drawDetails=true) {
         g.ScaleTransform(scale,scale); g.SmoothingMode=SmoothingMode.AntiAlias;
         g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -396,12 +400,12 @@ sealed partial class Shelf
             g.FillPath(fill,outline);
             var clipping=g.Save(); g.SetClip(outline);
             PaintNotebookBackdrop(g,face,composed,notebookFace);
-            DrawHeader(g,HeaderCenter(face.Top),drawEffects);
+            if(drawDetails) DrawHeader(g,HeaderCenter(face.Top),drawEffects);
             if(!headerOnly) {
                 if(showNotebook) DrawNotebook(g,face,composed,drawEffects);
                 else DrawContents(g,drawEffects);
             }
-            DrawResizeGrips(g,face);
+            if(drawDetails) DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
             g.DrawPath(border,outline);

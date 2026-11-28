@@ -16,7 +16,7 @@ sealed partial class Shelf
     Color NoteBoard { get { return ThemeColor(0x151e23,0xefece6); } }
     Color NoteFooterAccent { get { return ThemeColor(0x4ec9dc,0xd8a737); } }
     Color NoteAccent(NoteEntry note) { return ThemeColor(NoteNightAccents[note.ToneIndex],NoteDayAccents[note.ToneIndex]); }
-    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-22,PanelHeight-74,44,44); } }
+    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-22,PanelHeight-58,44,44); } }
     RectangleF NoteGlowViewport {
         get { return RectangleF.FromLTRB(ShadowInset+1,Header+9,PanelWidth-ShadowInset-1,PanelHeight-NoteBottomInset+6); }
     }
@@ -73,7 +73,7 @@ sealed partial class Shelf
         using(var border=new Pen(Alpha(accent,.73f),1.15f)) {
             g.FillPath(fill,path); g.DrawPath(border,path);
         }
-        PaintNotebookStar(g,new PointF(row.Left+13,row.Top+19),5.7f,accent);
+        PaintNotebookStar(g,new PointF(row.Left+13,NoteHeaderCenter(row)),5.7f,accent);
         if(note.Reveal>.01f) using(var line=new Pen(Alpha(LineColor,Mix(.065f,.055f,daylight)*note.Reveal),1/scale))
             g.DrawLine(line,row.Left+12,row.Bottom,row.Right-12,row.Bottom);
     }
@@ -85,7 +85,7 @@ sealed partial class Shelf
         }
     }
     NoteEntry NotebookPointerNote() {
-        if(!notebookOpen || notebookMotion.Enabled || noteLayoutMotion.Enabled || drawerOpen || !Visible) return null;
+        if(!notebookOpen || notebookMotion.Enabled || noteLayoutMotion.Enabled || drawerOpen || panelResizeFrames.Enabled || !Visible) return null;
         var point=System.Windows.Forms.Cursor.Position;
         var window=WindowFromPoint(point);
         if(window!=Handle && !IsChild(Handle,window)) return null;
@@ -177,7 +177,7 @@ sealed partial class Shelf
                     g.SetClip(card,CombineMode.Exclude); g.DrawPath(pen,path); g.Restore(clip);
                 }
             }
-            PaintNotebookStar(g,new PointF(card.Left+13,card.Top+19),5.7f,
+            PaintNotebookStar(g,new PointF(card.Left+13,NoteHeaderCenter(card)),5.7f,
                 NoteTint(accent,Color.White,.06f*pulse),1,.10f+.08f*hover);
         }
         g.Restore(saved);
@@ -187,28 +187,28 @@ sealed partial class Shelf
         if(opacity<=0) return;
         var center=Center(NoteAddBounds);
         var accent=NoteFooterAccent;
-        if(guide) using(var line=new Pen(Alpha(accent,.17f*opacity),1/scale)) {
-            g.DrawLine(line,18,center.Y,center.X-25,center.Y);
-            g.DrawLine(line,center.X+25,center.Y,PanelWidth-18,center.Y);
+        if(guide) using(var line=new Pen(Alpha(accent,.34f*opacity),1f)) {
+            g.DrawLine(line,18,center.Y,center.X-21,center.Y);
+            g.DrawLine(line,center.X+21,center.Y,PanelWidth-18,center.Y);
         }
         if(!effects) return;
-        bool lit=addNoteButton.Hover || addNoteButton.Focused;
+        bool lit=addNoteButton.Hover || addNoteButton.FocusVisible;
         float pulse=SystemInformation.IsMenuAnimationEnabled?
             .5f+.5f*(float)Math.Sin(HeaderAnimationSeconds*Math.PI*2/5.6):.5f;
-        PaintNotebookStar(g,center,9.4f,accent,opacity,lit?.38f:.19f+.04f*pulse);
+        PaintNotebookStar(g,center,8.0f,accent,opacity,lit?.38f:.19f+.04f*pulse);
         using(var ring=new Pen(Alpha(accent,(lit?.63f:.39f)*opacity),1.05f))
-            g.DrawEllipse(ring,center.X-12.6f,center.Y-12.6f,25.2f,25.2f);
+            g.DrawEllipse(ring,center.X-10.7f,center.Y-10.7f,21.4f,21.4f);
         float angle=(float)(HeaderAnimationSeconds*24%360);
         using(var halo=new Pen(Alpha(accent,(lit?.11f:.055f)*opacity),4.2f))
         using(var ring=new Pen(Alpha(accent,(lit?.98f:.87f)*opacity),lit?1.55f:1.3f) {
             StartCap=LineCap.Round,EndCap=LineCap.Round
         }) {
             for(int i=0;i<3;i++) {
-                g.DrawArc(halo,center.X-17.5f,center.Y-17.5f,35,35,angle+i*120,94);
-                g.DrawArc(ring,center.X-17.5f,center.Y-17.5f,35,35,angle+i*120,94);
+                g.DrawArc(halo,center.X-14.5f,center.Y-14.5f,29,29,angle+i*120,94);
+                g.DrawArc(ring,center.X-14.5f,center.Y-14.5f,29,29,angle+i*120,94);
             }
         }
-        if(addNoteButton.Focused) using(var focus=new Pen(Alpha(accent,.62f*opacity),1/scale)) {
+        if(addNoteButton.FocusVisible) using(var focus=new Pen(Alpha(accent,.62f*opacity),1/scale)) {
             focus.DashStyle=DashStyle.Dot;
             g.DrawEllipse(focus,center.X-21,center.Y-21,42,42);
         }

@@ -86,8 +86,8 @@ sealed partial class Shelf
         if(!NoteViewport.Contains(point)) return false;
         foreach(var note in notes) {
             if(note.Removing) continue;
-            if(new RectangleF(PanelWidth-80,note.Row.Top+6,27,27).Contains(point)) { CopyNote(note); return true; }
-            if(new RectangleF(PanelWidth-49,note.Row.Top+6,27,27).Contains(point)) {
+            if(NoteActionBounds(note.Row,true).Contains(point)) { CopyNote(note); return true; }
+            if(NoteActionBounds(note.Row,false).Contains(point)) {
                 ToggleNote(note);
                 noteMotionFocus=note.Toggle;
                 return true;
@@ -134,8 +134,8 @@ sealed partial class Shelf
                     g.DrawImageUnscaled(note.MotionBody,(int)Math.Round(31*scale),(int)Math.Round((row.Bottom+3)*scale));
                 }
                 g.Restore(raster);
-                DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-80,row.Top+6,27,27)),"copy",false,note.Copied,note.Copy.Enabled);
-                DrawNoteAction(g,NotePixels(new RectangleF(PanelWidth-49,row.Top+6,27,27)),"toggle",false,false,true,note.Reveal);
+                DrawNoteAction(g,NotePixels(NoteActionBounds(row,true)),"copy",false,note.Copied,note.Copy.Enabled);
+                DrawNoteAction(g,NotePixels(NoteActionBounds(row,false)),"toggle",false,false,true,note.Reveal);
             }
             DrawNotebookEmpty(g);
             g.ResetClip();

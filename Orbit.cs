@@ -213,7 +213,7 @@ sealed partial class Shelf : Form
         return true;
     }
     void CheckLayout(int mode=1) {
-        if(shuttingDown || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled) return;
+        if(shuttingDown || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         bool docked=DockCorner();
         int blocked=0;
         int result=docked?CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),
@@ -225,6 +225,7 @@ sealed partial class Shelf : Form
     }
     void Reveal() { Show(); CheckLayout(); }
     void OrganizeIcons() {
+        FinishPanelResizeMotion();
         if(shuttingDown || resizing!=ResizeEdge.None) return;
         if(organizing) { queuedOrganizes++; return; }
         if(notebookMotion.Enabled) FinishNotebookFlip();
@@ -308,6 +309,7 @@ sealed partial class Shelf : Form
     protected override void OnFormClosing(FormClosingEventArgs e) {
         base.OnFormClosing(e);
         if(e.Cancel) return;
+        FinishPanelResizeMotion();
         if(!FlushNotebook() && e.CloseReason==CloseReason.UserClosing) { e.Cancel=true; return; }
         StopDesktopLayout();
         FinishResize(false);
@@ -354,6 +356,7 @@ sealed partial class Shelf : Form
             for(int x=6;x<=PanelWidth-TileW-3;x+=TileW+6) if(free(new Point(x,y))) return new Point(x,y);
     }
     protected override void OnDragEnter(DragEventArgs e) {
+        FinishPanelResizeMotion();
         base.OnDragEnter(e);
         if(NotebookActive) { e.Effect=DragDropEffects.None; return; }
         SetDrawer(false);
@@ -398,6 +401,7 @@ sealed partial class Shelf : Form
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
+        if(panelResizeFrames.Enabled) { FinishPanelResizeMotion(); return; }
         if(e.Button==MouseButtons.Left && !notebookMotion.Enabled && BeginResize(e.Location)) return;
         if(NotebookActive && Logical(e.Location).Y>=Header) {
             if(e.Button==MouseButtons.Left) BeginNoteTap(e.Location);

@@ -43,6 +43,8 @@ sealed partial class Shelf
         readonly Shelf shelf;
         public bool Hover { get; private set; }
         public bool Pressed { get; private set; }
+        bool pointerFocused;
+        public bool FocusVisible { get { return Focused && ShowFocusCues && !pointerFocused; } }
         public NotebookAction(Shelf shelf,string name,Action activate) {
             this.shelf=shelf;
             AccessibleName=name; Text=name; Cursor=Cursors.Hand;
@@ -53,7 +55,10 @@ sealed partial class Shelf
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Hover=true; shelf.Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hover=false; shelf.Invalidate(); }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); shelf.Invalidate(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); shelf.Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { pointerFocused=false; base.OnLostFocus(e); shelf.Invalidate(); }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            pointerFocused=false; base.OnKeyDown(e); shelf.Invalidate();
+        }
         protected override void OnMouseDown(MouseEventArgs e) {
             if(e.Button==MouseButtons.Left) Pressed=true;
             base.OnMouseDown(e); shelf.Invalidate();
@@ -73,6 +78,7 @@ sealed partial class Shelf
             else shelf.DrawNotebook(e.Graphics,shelf.PanelFace(false),false);
         }
         protected override void WndProc(ref Message message) {
+            if(message.Msg==0x0201 || message.Msg==0x0203) pointerFocused=true;
             if(message.Msg==0x007b) return;
             if(message.Msg==0x0021 && this==shelf.flipButton) { message.Result=new IntPtr(3); return; }
             base.WndProc(ref message);

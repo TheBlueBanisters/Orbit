@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 sealed partial class Shelf
 {
-    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=104, NoteGap=12;
+    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=72, NoteGap=12;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
     readonly Timer notebookSave=new Timer { Interval=400 };
@@ -37,6 +37,7 @@ sealed partial class Shelf
     RectangleF NoteViewport { get { return RectangleF.FromLTRB(18,NoteListTop,PanelWidth-18,PanelHeight-NoteBottomInset); } }
 
     void InitializeNotebook() {
+        InitializePanelResizeMotion();
         flipButton=new NotebookAction(this,"翻转暂存区与 Notes",delegate { FlipNotebook(); }) { TabIndex=0 };
         addNoteButton=new NotebookAction(this,"新建笔记条目",AddNote) { Visible=false,TabIndex=1,AccessibleName="创建新日志" };
         Controls.Add(flipButton); Controls.Add(addNoteButton);
@@ -209,6 +210,7 @@ sealed partial class Shelf
         return baseline;
     }
     void RequestNoteLayout() {
+        if(panelResizeFrames.Enabled) FinishPanelResizeMotion();
         if(arrangingNotes || notebookMotion.Enabled || resizing!=ResizeEdge.None) return;
         int desired=DesiredNotebookHeight();
         if(desired>PanelHeight) {
@@ -311,6 +313,7 @@ sealed partial class Shelf
         if(prior!=noteScroll) { SyncNotebookEditor(); Invalidate(); }
     }
     void DisposeNotebook() {
+        DisposePanelResizeMotion();
         StopNotebookFlip();
         StopNoteMotion();
         CancelEmptyNoteRecall();
@@ -324,6 +327,7 @@ sealed partial class Shelf
         if(noteTitleFont!=null) noteTitleFont.Dispose();
     }
     void FlipNotebook() {
+        FinishPanelResizeMotion();
         if(shuttingDown || resizing!=ResizeEdge.None || held!=null || exporting!=null || dragging) return;
         if(noteLayoutMotion.Enabled) FinishNoteLayout();
         ResetNoteTaps();
@@ -423,7 +427,7 @@ sealed partial class Shelf
         return new RectangleF(PanelWidth-116.5f,mid-15,31,30);
     }
     void SyncNotebookEditor() {
-        if(flipButton==null || shuttingDown || Disposing || IsDisposed || flipButton.IsDisposed || noteLayoutMotion.Enabled) return;
+        if(flipButton==null || shuttingDown || Disposing || IsDisposed || flipButton.IsDisposed || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         if(arrangingNotes) { notebookSyncPending=true; return; }
         arrangingNotes=true;
         SuspendLayout();
@@ -455,9 +459,12 @@ sealed partial class Shelf
             foreach(var note in notes) {
                 float body=NoteBodyHeight(note);
                 note.Row=new RectangleF(18,y,PanelWidth-36,NoteRowHeight);
-                note.TitleInput.Bounds=NotePixels(new RectangleF(48,y+7,PanelWidth-141,25));
-                note.Copy.Bounds=NotePixels(new RectangleF(PanelWidth-80,y+6,27,27));
-                note.Toggle.Bounds=NotePixels(new RectangleF(PanelWidth-49,y+6,27,27));
+                int titleHeight=note.TitleInput.PreferredHeight;
+                note.TitleInput.Bounds=new Rectangle((int)Math.Round(48*scale),
+                    (int)Math.Round(NoteHeaderCenter(note.Row)*scale)-titleHeight/2,
+                    (int)Math.Round((PanelWidth-141)*scale),titleHeight);
+                note.Copy.Bounds=NotePixels(NoteActionBounds(note.Row,true));
+                note.Toggle.Bounds=NotePixels(NoteActionBounds(note.Row,false));
                 note.Editor.Bounds=NotePixels(new RectangleF(31,y+NoteRowHeight+3,PanelWidth-67,body-14));
                 note.TitleInput.SetInk(NotebookInk,composition);
                 note.Editor.SetInk(NotebookInk,composition);
@@ -483,6 +490,10 @@ sealed partial class Shelf
             }
         }
     }
+    static float NoteHeaderCenter(RectangleF row) { return row.Top+NoteRowHeight*.5f; }
+    static RectangleF NoteActionBounds(RectangleF row,bool copy) {
+        return new RectangleF(row.Right-(copy?62:31),NoteHeaderCenter(row)-13.5f,27,27);
+    }
     Rectangle NotePixels(RectangleF box) {
         return Rectangle.FromLTRB((int)Math.Round(box.Left*scale),(int)Math.Round(box.Top*scale),
             (int)Math.Round(box.Right*scale),(int)Math.Round(box.Bottom*scale));
@@ -503,9 +514,9 @@ sealed partial class Shelf
     }
     void DrawFlipButton(Graphics g,float mid,bool drawGlyph=true) {
         var box=FlipButtonBounds(mid);
-        DrawHeaderActionPlate(g,box,flipButton.Hover || flipButton.Focused,flipButton.Pressed);
+        DrawHeaderActionPlate(g,box,flipButton.Hover || flipButton.FocusVisible,flipButton.Pressed);
         if(drawGlyph) DrawFlipButtonGlyph(g,mid);
-        if(flipButton.Focused) DrawNotebookFocus(g,box);
+        if(flipButton.FocusVisible) DrawNotebookFocus(g,box);
     }
     void DrawFlipButtonGlyph(Graphics g,float mid) {
         var state=g.Save();
@@ -545,16 +556,16 @@ sealed partial class Shelf
             if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top) continue;
             PaintNoteCard(g,note,row);
             note.TitleInput.PaintNotebook(g,scale);
-            DrawNoteAction(g,note.Copy.Bounds,"copy",note.Copy.Hover || note.Copy.Focused,note.Copied,note.Copy.Enabled);
-            DrawNoteAction(g,note.Toggle.Bounds,"toggle",note.Toggle.Hover || note.Toggle.Focused,false,true,note.Reveal);
+            DrawNoteAction(g,note.Copy.Bounds,"copy",note.Copy.Hover || note.Copy.FocusVisible,note.Copied,note.Copy.Enabled);
+            DrawNoteAction(g,note.Toggle.Bounds,"toggle",note.Toggle.Hover || note.Toggle.FocusVisible,false,true,note.Reveal);
             if(note.Reveal>.001f) {
                 var clip=g.Save();
                 g.SetClip(new RectangleF(row.Left,row.Bottom,row.Width,NoteBodyHeight(note)*note.Reveal),CombineMode.Intersect);
                 note.Editor.PaintNotebook(g,scale);
                 g.Restore(clip);
             }
-            if(note.Copy.Focused) DrawNotebookFocus(g,LogicalBounds(note.Copy.Bounds));
-            if(note.Toggle.Focused) DrawNotebookFocus(g,LogicalBounds(note.Toggle.Bounds));
+            if(note.Copy.FocusVisible) DrawNotebookFocus(g,LogicalBounds(note.Copy.Bounds));
+            if(note.Toggle.FocusVisible) DrawNotebookFocus(g,LogicalBounds(note.Toggle.Bounds));
         }
         if(notebookLoadFailed) TextLine(g,"暂时无法读取条目，请检查笔记文件。","Microsoft YaHei UI",12,Muted,
             new RectangleF(25,NoteListTop+12,PanelWidth-50,44),StringAlignment.Near);
@@ -589,7 +600,7 @@ sealed partial class Shelf
             } else {
                 var state=g.Save();
                 g.TranslateTransform(center.X,center.Y); g.RotateTransform(180*reveal);
-                g.DrawLines(pen,new[]{new PointF(-3.5f,-1.5f),new PointF(0,2),new PointF(3.5f,-1.5f)});
+                g.DrawLines(pen,new[]{new PointF(-3.5f,-1.75f),new PointF(0,1.75f),new PointF(3.5f,-1.75f)});
                 g.Restore(state);
             }
         }

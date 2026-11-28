@@ -140,7 +140,11 @@ sealed partial class Shelf
         var oldSize=panelSize;
         int oldScroll=scroll;
         var oldPositions=items.Select(i=>i.Position).ToArray();
-        if(!MovePanel(target,host)) { Notify("暂时无法调整 Orbit 尺寸。"); return; }
+        var transition=PreparePanelResizeMotion();
+        if(!MovePanel(target,host)) {
+            if(transition!=null) transition.Dispose();
+            Notify("暂时无法调整 Orbit 尺寸。"); return;
+        }
         int extra=notebookOpen?Math.Max(0,PanelHeight-NotebookBaseHeight):0;
         preferredPanelSize=new Size(proposedPanelSize.Width,Math.Max(MinimumPanelHeight,proposedPanelSize.Height-extra));
         UsePanelSize(proposedPanelSize);
@@ -152,11 +156,13 @@ sealed partial class Shelf
             MovePanel(resizeStart,host);
             scroll=oldScroll;
             RefreshItemLayout();
+            if(transition!=null) { transition.Dispose(); transition=null; }
         } else {
             notebookCompact=false;
             CancelEmptyNoteRecall();
         }
         UpdateMask(true);
+        StartPanelResizeMotion(transition,target,host);
     }
     void DrawResizeGrips(Graphics g,RectangleF face) {
         float x=face.Left+3.5f,y=(Header+face.Bottom)*.5f;
