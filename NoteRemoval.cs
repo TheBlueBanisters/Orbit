@@ -198,6 +198,8 @@ sealed partial class Shelf
     void ReleaseNoteSpace(NoteEntry note) {
         if(shuttingDown || !note.Removing || note.RemovalReady || !notes.Contains(note)) return;
         note.RemovalReady=true;
+        if(compactNotebookPending && NoteListTop+NotesContentHeight(true)+NoteBottomInset<=PanelHeight)
+            notebookCompact=true;
         RequestNoteLayout();
     }
     void ReturnNote(NoteEntry note,Bitmap image,Rectangle bounds) {
@@ -228,7 +230,10 @@ sealed partial class Shelf
         if(!notebookOpen) return;
         foreach(var note in notes)
             if(!note.Removing && IsEmptyNote(note) && !emptyNoteRecalls.Contains(note.Id)) emptyNoteRecalls.Enqueue(note.Id);
-        if(emptyNoteRecalls.Count>0) compactNotebookPending=true;
+        if(emptyNoteRecalls.Count>0) {
+            notebookWindowHeight=PanelHeight;
+            compactNotebookPending=true;
+        }
         QueueEmptyNoteRecall();
     }
     void CancelEmptyNoteRecall() {

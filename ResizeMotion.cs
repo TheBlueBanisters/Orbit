@@ -153,7 +153,7 @@ sealed partial class Shelf
             if(!NoteCardBounds(note).IntersectsWith(NoteViewport)) continue;
             PaintNoteCard(g,note,row);
             var title=g.Save();
-            g.SetClip(new RectangleF(row.Left+29,row.Top,Math.Max(1,row.Width-105),NoteRowHeight),CombineMode.Intersect);
+            g.SetClip(new RectangleF(row.Left+NoteTitleInset,row.Top,Math.Max(1,row.Width-NoteTitleInset-75),NoteRowHeight),CombineMode.Intersect);
             PaintResizeText(g,to.Title??from.Title,row.Left,row.Top,1);
             g.Restore(title);
             if(note.Reveal>0) {

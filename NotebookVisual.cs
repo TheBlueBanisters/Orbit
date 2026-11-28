@@ -73,7 +73,7 @@ sealed partial class Shelf
         using(var border=new Pen(Alpha(accent,.73f),1.15f)) {
             g.FillPath(fill,path); g.DrawPath(border,path);
         }
-        PaintNotebookStar(g,new PointF(row.Left+13,NoteHeaderCenter(row)),5.7f,accent);
+        PaintNotebookStar(g,new PointF(row.Left+NoteStarInset,NoteHeaderCenter(row)),5.7f,accent);
         if(note.Reveal>.01f) using(var line=new Pen(Alpha(LineColor,Mix(.065f,.055f,daylight)*note.Reveal),1/scale))
             g.DrawLine(line,row.Left+12,row.Bottom,row.Right-12,row.Bottom);
     }
@@ -138,7 +138,7 @@ sealed partial class Shelf
                 new RectangleF(c.Left-6,c.Bottom-8,c.Width+12,16),
                 new RectangleF(c.Left-6,c.Top+8,14,Math.Max(0,c.Height-16)),
                 new RectangleF(c.Right-8,c.Top+8,14,Math.Max(0,c.Height-16)),
-                new RectangleF(c.Left-3,c.Top+3,32,32)
+                new RectangleF(c.Left+NoteStarInset-16,NoteHeaderCenter(c)-16,32,32)
             };
             foreach(var area in areas) {
                 var pixel=Rectangle.Intersect(PanelPixels(area),clip);
@@ -177,7 +177,7 @@ sealed partial class Shelf
                     g.SetClip(card,CombineMode.Exclude); g.DrawPath(pen,path); g.Restore(clip);
                 }
             }
-            PaintNotebookStar(g,new PointF(card.Left+13,NoteHeaderCenter(card)),5.7f,
+            PaintNotebookStar(g,new PointF(card.Left+NoteStarInset,NoteHeaderCenter(card)),5.7f,
                 NoteTint(accent,Color.White,.06f*pulse),1,.10f+.08f*hover);
         }
         g.Restore(saved);

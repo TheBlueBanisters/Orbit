@@ -13,6 +13,7 @@ using System.Xml.Linq;
 sealed partial class Shelf
 {
     const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=72, NoteGap=12;
+    const float NoteStarInset=16, NoteTitleInset=28;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
     readonly Timer notebookSave=new Timer { Interval=400 };
@@ -24,7 +25,7 @@ sealed partial class Shelf
     Font notebookFont,noteTitleFont;
     Bitmap notebookFront,notebookBack,flipChrome;
     float notebookScale,notebookFace,flipFrom,noteHeightFrom,noteHeightTo;
-    int noteScroll,notebookWindowHeight;
+    int noteScroll,noteScrollFrom,noteScrollTo,notebookWindowHeight;
     bool notebookCompact,notebookOpen,notebookDirty,notebookFineTimer,arrangingNotes,notebookLoadFailed,notebookRecovered,notebookSyncPending;
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
@@ -198,15 +199,16 @@ sealed partial class Shelf
         if(!notebookOpen) return baseline;
         var screen=Screen.PrimaryScreen.WorkingArea;
         int maximum=(int)Math.Floor((screen.Bottom-RectangleToScreen(ClientRectangle).Top-12*scale)/scale);
-        if(compactNotebookPending) return PanelHeight;
         int required=(int)Math.Ceiling(NoteListTop+NotesContentHeight(true)+NoteBottomInset);
+        // A returning meteor reserves its row until ReleaseNoteSpace marks it ready.
+        if(compactNotebookPending) return Math.Min(PanelHeight,Math.Max(MinimumPanelHeight,required));
         return Math.Max(notebookCompact?MinimumPanelHeight:baseline,Math.Min(maximum,required));
     }
     int NotebookPanelHeight(int baseline) {
         if(notebookMotion.Enabled || noteLayoutMotion.Enabled)
             return notebookWindowHeight>0?Math.Max(MinimumPanelHeight,notebookWindowHeight):baseline;
         if(notebookOpen)
-            return Math.Max(notebookCompact?MinimumPanelHeight:baseline,notebookWindowHeight);
+            return Math.Max((notebookCompact || compactNotebookPending)?MinimumPanelHeight:baseline,notebookWindowHeight);
         return baseline;
     }
     void RequestNoteLayout() {
@@ -228,12 +230,17 @@ sealed partial class Shelf
         }
         foreach(var note in notes) { note.From=note.Reveal; note.RemovalFrom=note.Removal; }
         noteHeightFrom=PanelHeight; noteHeightTo=desired;
+        int scrollLimit=Math.Max(0,(int)Math.Ceiling(NotesContentHeight(true)-Math.Max(1,desired-NoteListTop-NoteBottomInset)));
+        noteScrollFrom=noteScroll;
+        noteScrollTo=Math.Min(noteScroll,scrollLimit);
         if(!SystemInformation.IsMenuAnimationEnabled || !composition || !Visible || maskVisible!=true || drawerOpen || notes.Any(note=>note.Editor.Focused)) {
             FinishNoteLayout();
             return;
         }
         PrepareNoteMotion();
         if(noteMotionLayer==null) { FinishNoteLayout(); return; }
+        noteScrollFrom=noteScroll;
+        noteScrollTo=Math.Min(noteScrollTo,noteScroll);
         noteLayoutClock.Restart();
         noteLayoutMotion.Start();
         noteLayoutFineTimer=timeBeginPeriod(1)==0;
@@ -246,6 +253,7 @@ sealed partial class Shelf
             note.Reveal=Mix(note.From,note.Expanded?1:0,eased);
             note.Removal=Mix(note.RemovalFrom,note.RemovalTarget,eased);
         }
+        noteScroll=(int)Math.Round(Mix(noteScrollFrom,noteScrollTo,eased));
         ResizeNotebookWindow((int)Math.Round(Mix(noteHeightFrom,noteHeightTo,eased)));
         UpdateNoteMotionRows();
         PaintLayeredPanel();
@@ -253,6 +261,7 @@ sealed partial class Shelf
     }
     void FinishNoteLayout() {
         StopNoteMotion();
+        noteScroll=noteScrollTo;
         foreach(var note in notes) note.Reveal=note.Expanded?1:0;
         RemoveFinishedNotes();
         ResizeNotebookWindow((int)Math.Round(noteHeightTo));
@@ -282,6 +291,7 @@ sealed partial class Shelf
     }
     void ScrollNotes(int delta) {
         if(notebookMotion.Enabled) return;
+        if(noteLayoutMotion.Enabled) FinishNoteLayout();
         ResetNoteTaps();
         int page=Math.Max(1,(int)NoteViewport.Height);
         int maximum=Math.Max(0,(int)Math.Ceiling(NotesContentHeight(false))-page);
@@ -460,9 +470,9 @@ sealed partial class Shelf
                 float body=NoteBodyHeight(note);
                 note.Row=new RectangleF(18,y,PanelWidth-36,NoteRowHeight);
                 int titleHeight=note.TitleInput.PreferredHeight;
-                note.TitleInput.Bounds=new Rectangle((int)Math.Round(48*scale),
+                note.TitleInput.Bounds=new Rectangle((int)Math.Round((note.Row.Left+NoteTitleInset)*scale),
                     (int)Math.Round(NoteHeaderCenter(note.Row)*scale)-titleHeight/2,
-                    (int)Math.Round((PanelWidth-141)*scale),titleHeight);
+                    (int)Math.Round((note.Row.Width-NoteTitleInset-75)*scale),titleHeight);
                 note.Copy.Bounds=NotePixels(NoteActionBounds(note.Row,true));
                 note.Toggle.Bounds=NotePixels(NoteActionBounds(note.Row,false));
                 note.Editor.Bounds=NotePixels(new RectangleF(31,y+NoteRowHeight+3,PanelWidth-67,body-14));
