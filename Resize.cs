@@ -27,7 +27,8 @@ sealed partial class Shelf
     bool NotebookSizeDirty {
         get { return RememberedNotebookHeight!=savedNotebookHeight || preferredNotebookHeight!=savedNotebookBaseHeight || notebookCompact!=savedNotebookCompact; }
     }
-    bool resizeEscapeRegistered;
+    bool resizeEscapeRegistered,resizePreviewDirty,resizePreviewFineTimer;
+    readonly Timer resizePreviewFrames=new Timer { Interval=15 };
 
     int PanelWidth { get { return panelSize.Width; } }
     int PanelHeight { get { return panelSize.Height; } }
@@ -103,6 +104,8 @@ sealed partial class Shelf
         SetResizeHover(edge);
         Capture=true;
         resizeEscapeRegistered=RegisterHotKey(Handle,ResizeEscapeId,HotKeyNoRepeat,(uint)Keys.Escape);
+        resizePreviewFineTimer=timeBeginPeriod(1)==0;
+        resizePreviewFrames.Start();
         return true;
     }
     void TrackResize(Point pointer) {
@@ -113,24 +116,31 @@ sealed partial class Shelf
         next=FitPanelSize(next,resizeWork,resizeWork.Right-resizeStart.Right);
         if(next==proposedPanelSize) return;
         proposedPanelSize=next;
+        resizePreviewDirty=true;
+    }
+    void PresentResizePreview() {
+        if(!resizePreviewDirty || resizing==ResizeEdge.None) return;
+        resizePreviewDirty=false;
         var host=GetParent(Handle);
         if(host==IntPtr.Zero) { FinishResize(false); return; }
-        var face=PanelScreenBounds(next,resizeStart.Right,resizeStart.Top);
+        var face=PanelScreenBounds(proposedPanelSize,resizeStart.Right,resizeStart.Top);
         int inset=composition?(int)Math.Round(ShadowInset*scale):0;
         face.Inflate(-inset,-inset);
         int line=Math.Max(2,(int)Math.Round(scale));
         if((resizing&ResizeEdge.Left)!=0) {
-            if(leftGuide==null) leftGuide=new ResizeGuide(host,Ice);
+            if(leftGuide==null) leftGuide=new ResizeGuide(host,Ice,new Size(line,resizeWork.Height));
             leftGuide.Place(new Rectangle(face.Left,face.Top,line,face.Height));
         }
         if((resizing&ResizeEdge.Bottom)!=0) {
-            if(bottomGuide==null) bottomGuide=new ResizeGuide(host,Ice);
+            if(bottomGuide==null) bottomGuide=new ResizeGuide(host,Ice,new Size(resizeWork.Width,line));
             bottomGuide.Place(new Rectangle(face.Left,face.Bottom-line,face.Width,line));
         }
     }
     void FinishResize(bool apply) {
         if(resizing==ResizeEdge.None) return;
         resizing=ResizeEdge.None;
+        resizePreviewFrames.Stop(); resizePreviewDirty=false;
+        if(resizePreviewFineTimer) { timeEndPeriod(1); resizePreviewFineTimer=false; }
         if(resizeEscapeRegistered && IsHandleCreated) UnregisterHotKey(Handle,ResizeEscapeId);
         resizeEscapeRegistered=false;
         if(leftGuide!=null) { leftGuide.Dispose(); leftGuide=null; }
@@ -138,6 +148,7 @@ sealed partial class Shelf
         Capture=false;
         if(apply && panelSize!=proposedPanelSize) CommitPanelResize();
         SetResizeHover(ResizeHit(PointToClient(System.Windows.Forms.Cursor.Position)));
+        if(!shuttingDown) Invalidate();
     }
     void CommitPanelResize() {
         var host=DesktopHost();
@@ -196,29 +207,22 @@ sealed partial class Shelf
     sealed class ResizeGuide : NativeWindow,IDisposable
     {
         readonly IntPtr desktop;
-        readonly Color stroke;
         CapsuleLayer layer;
-        Size pixels;
-        public ResizeGuide(IntPtr desktop,Color stroke) {
-            this.desktop=desktop; this.stroke=stroke;
+        public ResizeGuide(IntPtr desktop,Color stroke,Size capacity) {
+            this.desktop=desktop;
             CreateHandle(new CreateParams {
                 Parent=desktop,Caption="Orbit 尺寸预览",
                 Style=0x48000000,ExStyle=Layered|0x08000020
             });
+            layer=new CapsuleLayer(capacity);
+            if(layer.Available) layer.Graphics.Clear(Alpha(stroke,.92f));
         }
         public void Place(Rectangle bounds) {
             var location=bounds.Location;
             if(!ScreenToClient(desktop,ref location)) return;
-            if(layer==null || pixels!=bounds.Size) {
-                if(layer!=null) layer.Dispose();
-                pixels=bounds.Size;
-                layer=new CapsuleLayer(pixels);
-                if(!layer.Available) return;
-                layer.Graphics.Clear(Alpha(stroke,.92f));
-            }
-            if(!layer.Available) return;
+            if(layer==null || !layer.Available) return;
             SetWindowPos(Handle,IntPtr.Zero,location.X,location.Y,bounds.Width,bounds.Height,0x0050);
-            layer.Present(Handle,new Rectangle(Point.Empty,pixels));
+            layer.PresentViewport(Handle,bounds.Size);
         }
         protected override void WndProc(ref Message m) {
             if(m.Msg==0x000f) { ValidateRect(m.HWnd,IntPtr.Zero); return; }

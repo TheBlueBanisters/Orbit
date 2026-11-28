@@ -189,6 +189,10 @@ sealed partial class Shelf
             }
             g.Restore(state);
         }
+        public void ReleasePrintedText() {
+            if(printed!=null) { printed.Dispose(); printed=null; }
+            pixels=null; dirty=true;
+        }
         void UpdatePrintedText() {
             if(printed==null || printed.Size!=ClientSize) {
                 if(printed!=null) printed.Dispose();
@@ -266,7 +270,7 @@ sealed partial class Shelf
             base.Dispose(disposing);
             if(disposing) {
                 blink.Dispose();
-                if(printed!=null) printed.Dispose();
+                ReleasePrintedText();
             }
         }
     }

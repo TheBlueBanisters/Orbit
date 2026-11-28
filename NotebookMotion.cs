@@ -13,10 +13,10 @@ sealed partial class Shelf
 
     Bitmap CaptureNotebookChrome() {
         var bitmap=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-        using(var g=Graphics.FromImage(bitmap)) {
-            DrawPanel(g,true,false,false,true);
-        }
-        return bitmap;
+        try {
+            using(var g=Graphics.FromImage(bitmap)) DrawPanel(g,true,false,false,true);
+            return bitmap;
+        } catch { bitmap.Dispose(); throw; }
     }
     void PrepareNoteMotion() {
         StopNoteMotion();
@@ -28,8 +28,14 @@ sealed partial class Shelf
         SuspendLayout();
         noteLayoutSuspended=true;
         if(!notebookOpen) return;
+        float destinationY=NoteListTop-noteScrollTo;
+        float visibleBottom=Math.Max(PanelHeight,noteHeightTo)-NoteBottomInset;
         foreach(var note in notes) {
-            if(note.Removing) continue;
+            var current=NoteCardBounds(note);
+            float destinationBottom=destinationY+NoteRowHeight+(note.Expanded?NoteBodyHeight(note):0);
+            float top=Math.Min(current.Top,destinationY),bottom=Math.Max(current.Bottom,destinationBottom);
+            destinationY+=NoteExtent(note,true);
+            if(note.Removing || bottom<NoteListTop || top>visibleBottom) continue;
             note.MotionTitle=new Bitmap((int)Math.Ceiling(note.Row.Width*scale),(int)Math.Ceiling(NoteRowHeight*scale),
                 PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(note.MotionTitle)) {

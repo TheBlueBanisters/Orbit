@@ -244,7 +244,7 @@ sealed partial class Shelf
     void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
         panelDirty|=!effectsOnly;
-        if(queued || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
+        if(queued || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         queued=true;
         BeginInvoke(new Action(PaintLayeredPanel));
     }
@@ -277,7 +277,7 @@ sealed partial class Shelf
     }
     void PaintLayeredPanel() {
         queued=false;
-        if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0) return;
+        if(!ready || !composition || IsDisposed || !Visible || maskVisible!=true || Width<=0 || Height<=0 || resizing!=ResizeEdge.None) return;
         if(panelResizeFrames.Enabled && resizeMotionLayer!=null) {
             if(!PresentPanelResizeMotion()) FinishPanelResizeMotion();
             return;
@@ -373,19 +373,22 @@ sealed partial class Shelf
         return face;
     }
     void DrawPanelShadow(Graphics g) {
-        if(panelShadow==null || panelShadow.Size!=ClientSize) {
-            if(panelShadow!=null) panelShadow.Dispose();
-            panelShadow=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-            using(var falloff=SoftShadow(PanelWidth,PanelHeight,
-                new RectangleF(6,6,PanelWidth-12,PanelHeight-12),8,1,5,42))
-            using(var shadow=Graphics.FromImage(panelShadow)) {
-                shadow.InterpolationMode=InterpolationMode.HighQualityBicubic;
-                shadow.DrawImage(falloff,ClientRectangle);
-            }
-        }
+        // The corner falloff is invariant with window size; stretch only its flat spans.
+        if(panelShadow==null) panelShadow=SoftShadow(48,48,new RectangleF(6,6,36,36),8,1,5,42);
         var pixels=g.Save();
         g.ResetTransform();
-        g.DrawImageUnscaled(panelShadow,Point.Empty);
+        g.InterpolationMode=InterpolationMode.HighQualityBilinear;
+        int edge=(int)Math.Round(20*scale);
+        int[] source={0,40,56,96},x={0,edge,Width-edge,Width},y={0,edge,Height-edge,Height};
+        using(var sample=new ImageAttributes()) {
+            sample.SetWrapMode(WrapMode.TileFlipXY);
+            using(var center=new SolidBrush(Color.FromArgb(42,Color.Black))) g.FillRectangle(center,edge,edge,Width-2*edge,Height-2*edge);
+            for(int row=0;row<3;row++) for(int column=0;column<3;column++) {
+                if(row==1 && column==1) continue;
+                g.DrawImage(panelShadow,new Rectangle(x[column],y[row],x[column+1]-x[column],y[row+1]-y[row]),
+                    source[column],source[row],source[column+1]-source[column],source[row+1]-source[row],GraphicsUnit.Pixel,sample);
+            }
+        }
         g.Restore(pixels);
     }
     void DrawPanel(Graphics g,bool composed,bool drawEffects,bool showNotebook,bool headerOnly=false,bool drawDetails=true) {

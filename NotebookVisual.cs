@@ -15,7 +15,7 @@ sealed partial class Shelf
     bool notebookHoverAnimating;
 
     Color NoteSurface { get { return ThemeColor(0x212a2f,0xfcfbf8); } }
-    Color NoteBoard { get { return ThemeColor(0x151e23,0xefece6); } }
+    Color NoteBoard { get { return ThemeColor(0x151e23,0xf5f8fa); } }
     Color NoteFooterAccent { get { return ThemeColor(0x4ec9dc,0xd8a737); } }
     Color NoteAccent(NoteEntry note) { return ThemeColor(NoteNightAccents[note.ToneIndex],NoteDayAccents[note.ToneIndex]); }
     const float NoteEdgeFadeHeight=14;
@@ -143,6 +143,7 @@ sealed partial class Shelf
         return Color.FromArgb((int)Mix(a.R,b.R,t),(int)Mix(a.G,b.G,t),(int)Mix(a.B,b.B,t));
     }
     void PaintNotebookBackdrop(Graphics g,RectangleF face,bool composed,float amount) {
+        amount*=1-daylight;
         if(amount<=0) return;
         var bounds=RectangleF.FromLTRB(face.Left,Header+1,face.Right,face.Bottom);
         var state=g.Save();

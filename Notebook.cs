@@ -240,11 +240,14 @@ sealed partial class Shelf
         int scrollLimit=Math.Max(0,(int)Math.Ceiling(NotesContentHeight(true)-Math.Max(1,desired-NoteListTop-NoteBottomInset)));
         noteScrollFrom=noteScroll;
         noteScrollTo=Math.Min(noteScroll,scrollLimit);
-        if(!SystemInformation.IsMenuAnimationEnabled || !composition || !Visible || maskVisible!=true || drawerOpen || notes.Any(note=>note.Editor.Focused)) {
+        if(!SystemInformation.IsMenuAnimationEnabled || !composition || !Visible || maskVisible!=true || drawerOpen ||
+            !CanBufferPanelMotion(PanelWidth,Math.Max(PanelHeight,desired)) || notes.Any(note=>note.Editor.Focused)) {
             FinishNoteLayout();
             return;
         }
-        PrepareNoteMotion();
+        try { PrepareNoteMotion(); }
+        catch(OutOfMemoryException) { StopNoteMotion(); }
+        catch(ExternalException) { StopNoteMotion(); }
         if(noteMotionLayer==null) { FinishNoteLayout(); return; }
         noteScrollFrom=noteScroll;
         noteScrollTo=Math.Min(noteScrollTo,noteScroll);
@@ -356,28 +359,33 @@ sealed partial class Shelf
         tip.Hide(this); tip.SetToolTip(this,null);
         if(ContainsFocus) ActiveControl=flipButton;
         Cursor=Cursors.Default; System.Windows.Forms.Cursor.Current=Cursor;
-        if(!SystemInformation.IsMenuAnimationEnabled || !composition) { FinishNotebookFlip(); return; }
+        if(!SystemInformation.IsMenuAnimationEnabled || !composition || !CanBufferPanelMotion()) { FinishNotebookFlip(); return; }
         flipFrom=notebookFace;
         if(!notebookMotion.Enabled) {
             notebookFineTimer=timeBeginPeriod(1)==0;
             notebookMotion.Start();
             SyncNotebookEditor();
-            notebookFront=CaptureNotebookFace(false);
-            notebookBack=CaptureNotebookFace(true);
-            flipChrome=CaptureNotebookChrome();
+            try {
+                notebookFront=CaptureNotebookFace(false);
+                notebookBack=CaptureNotebookFace(true);
+                flipChrome=CaptureNotebookChrome();
+            } catch(OutOfMemoryException) { FinishNotebookFlip(); return; }
+              catch(ExternalException) { FinishNotebookFlip(); return; }
         }
         notebookClock.Restart();
         AdvanceNotebookFlip();
     }
     Bitmap CaptureNotebookFace(bool back) {
         var image=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
-        using(var g=Graphics.FromImage(image)) {
-            SatelliteLook.Setup(g,scale);
-            g.SetClip(new RectangleF(ShadowInset,Header+1,PanelWidth-2*ShadowInset,PanelHeight-Header-ShadowInset-1));
-            if(back) DrawNotebook(g,PanelFace(true),true,false,false);
-            else DrawContents(g,false);
-        }
-        return image;
+        try {
+            using(var g=Graphics.FromImage(image)) {
+                SatelliteLook.Setup(g,scale);
+                g.SetClip(new RectangleF(ShadowInset,Header+1,PanelWidth-2*ShadowInset,PanelHeight-Header-ShadowInset-1));
+                if(back) DrawNotebook(g,PanelFace(true),true,false,false);
+                else DrawContents(g,false);
+            }
+            return image;
+        } catch { image.Dispose(); throw; }
     }
     void AdvanceNotebookFlip() {
         if(!composition || !Visible || maskVisible!=true || notebookFront==null || notebookFront.Size!=ClientSize) {
@@ -497,6 +505,11 @@ sealed partial class Shelf
                 note.TitleInput.TabStop=note.Expanded && !note.Removing;
                 note.Editor.SetLayerVisible(show && !note.Removing && note.Expanded && note.Reveal>=.995f,viewport);
                 note.Copy.Enabled=note.Text.Length>0 || note.Title.Length>0;
+                if(!notebookMotion.Enabled) {
+                    if(!show || !NoteCardBounds(note).IntersectsWith(NoteViewport)) {
+                        note.TitleInput.ReleasePrintedText(); note.Editor.ReleasePrintedText();
+                    } else if(note.Reveal<=0) note.Editor.ReleasePrintedText();
+                }
                 y+=NoteExtent(note,false);
             }
         } finally {
@@ -578,7 +591,7 @@ sealed partial class Shelf
             g.DrawLines(sheet,new[]{new PointF(x-11,y-8),new PointF(x-8,y-12),new PointF(x,y-12)});
             g.DrawLine(sheet,x-5,y-1,x+3,y-1); g.DrawLine(sheet,x-5,y+5,x+6,y+5);
         }
-        PaintNotebookStar(g,new PointF(x+9,y-9),5.1f,HeaderAccent,opacity,.045f);
+        PaintNotebookStar(g,new PointF(x+9,y-9),5.1f,NoteFooterAccent,opacity,.045f);
         using(var font=SatelliteLook.MakeStatusFont(12.5f))
         using(var ink=new SolidBrush(Alpha(NoteTint(Muted,NotebookInk,.22f),.92f*opacity)))
         using(var format=new StringFormat(StringFormatFlags.NoWrap) { Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center })

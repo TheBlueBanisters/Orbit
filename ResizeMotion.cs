@@ -36,10 +36,28 @@ sealed partial class Shelf
         public readonly List<ResizeNoteImage> Notes=new List<ResizeNoteImage>();
         public void Dispose() { foreach(var note in Notes) note.Dispose(); }
     }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct MemoryStatus {
+        public uint Length,Load;
+        public ulong TotalPhysical,AvailablePhysical,TotalPageFile,AvailablePageFile,TotalVirtual,AvailableVirtual,AvailableExtendedVirtual;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
+    [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    bool CanBufferPanelMotion(int width=0,int height=0) {
+        const ulong MiB=1024*1024;
+        ulong pixels=(ulong)Math.Ceiling((width>0?width:PanelWidth)*scale)*(ulong)Math.Ceiling((height>0?height:PanelHeight)*scale);
+        ulong estimate=pixels*24;
+        if(estimate>32*MiB) return false;
+        var status=new MemoryStatus { Length=(uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(MemoryStatus)) };
+        if(!GlobalMemoryStatusEx(ref status)) return true;
+        return status.AvailablePhysical>=256*MiB+estimate*2 && !(status.Load>=92 && status.AvailablePhysical<768*MiB);
+    }
     void InitializePanelResizeMotion() {
         panelResizeFrames.Tick+=delegate { AdvancePanelResizeMotion(); };
+        resizePreviewFrames.Tick+=delegate { PresentResizePreview(); };
     }
-    ResizeLayoutState CaptureResizeLayout() {
+    ResizeLayoutState CaptureResizeLayout(ResizeLayoutState reuse=null) {
         var state=new ResizeLayoutState { Size=panelSize,Scroll=scroll,NoteScroll=noteScroll };
         try {
             foreach(var item in items) state.Items.Add(item.Position);
@@ -48,13 +66,18 @@ sealed partial class Shelf
                 var cached=new ResizeNoteImage { Note=note,Row=note.Row,Height=NoteBodyHeight(note) };
                 state.Notes.Add(cached);
                 if(!NoteCardBounds(note).IntersectsWith(NoteViewport)) continue;
-                cached.Title=new Bitmap((int)Math.Ceiling(note.Row.Width*scale),(int)Math.Ceiling(NoteRowHeight*scale),
-                    PixelFormat.Format32bppPArgb);
-                using(var g=Graphics.FromImage(cached.Title)) {
-                    SatelliteLook.Setup(g,scale); g.TranslateTransform(-note.Row.Left,-note.Row.Top);
-                    note.TitleInput.PaintNotebook(g,scale);
+                ResizeNoteImage previous=null;
+                if(reuse!=null && reuse.Size.Width==PanelWidth && reuse.Notes.Count>=state.Notes.Count)
+                    previous=reuse.Notes[state.Notes.Count-1];
+                if(previous==null || previous.Note!=note || previous.Title==null) {
+                    cached.Title=new Bitmap((int)Math.Ceiling(note.Row.Width*scale),(int)Math.Ceiling(NoteRowHeight*scale),
+                        PixelFormat.Format32bppPArgb);
+                    using(var g=Graphics.FromImage(cached.Title)) {
+                        SatelliteLook.Setup(g,scale); g.TranslateTransform(-note.Row.Left,-note.Row.Top);
+                        note.TitleInput.PaintNotebook(g,scale);
+                    }
                 }
-                if(note.Reveal<=0) continue;
+                if(note.Reveal<=0 || (previous!=null && previous.Note==note && previous.Body!=null)) continue;
                 cached.Body=new Bitmap(Math.Max(1,note.Editor.Width),Math.Max(1,note.Editor.Height),PixelFormat.Format32bppPArgb);
                 using(var g=Graphics.FromImage(cached.Body)) {
                     SatelliteLook.Setup(g,scale);
@@ -67,7 +90,8 @@ sealed partial class Shelf
     }
     ResizeLayoutState PreparePanelResizeMotion() {
         if(!composition || !Visible || maskVisible!=true || !SystemInformation.IsMenuAnimationEnabled ||
-            notebookMotion.Enabled || noteLayoutMotion.Enabled || notes.Exists(note=>note.Removing)) return null;
+            notebookMotion.Enabled || noteLayoutMotion.Enabled || notes.Exists(note=>note.Removing) ||
+            !CanBufferPanelMotion(Math.Max(PanelWidth,proposedPanelSize.Width),Math.Max(PanelHeight,proposedPanelSize.Height))) return null;
         try { SyncNotebookEditor(); return CaptureResizeLayout(); }
         catch(Exception error) { Debug.WriteLine("Resize snapshot unavailable: "+error.Message); return null; }
     }
@@ -75,8 +99,15 @@ sealed partial class Shelf
         if(before==null) return;
         try {
             resizeMotionFrom=before;
-            resizeMotionTo=CaptureResizeLayout();
+            resizeMotionTo=CaptureResizeLayout(before);
             resizeMotionTarget=target; resizeMotionHost=host;
+            bool reflow=before.Scroll!=resizeMotionTo.Scroll || before.NoteScroll!=resizeMotionTo.NoteScroll;
+            for(int i=0;i<before.Items.Count && i<resizeMotionTo.Items.Count;i++)
+                reflow|=before.Items[i]!=resizeMotionTo.Items[i];
+            for(int i=0;i<before.Notes.Count && i<resizeMotionTo.Notes.Count;i++)
+                reflow|=before.Notes[i].Row!=resizeMotionTo.Notes[i].Row || before.Notes[i].Height!=resizeMotionTo.Notes[i].Height;
+            if(!reflow) { FinishPanelResizeMotion(); return; }
+            ReleasePanelSurface();
             resizeMotionSurface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(resizeMotionSurface)) DrawPanel(g,true,false,false,true,false);
             resizeMotionLayer=new CapsuleLayer(ClientSize);
@@ -126,6 +157,7 @@ sealed partial class Shelf
     }
     void PaintResizeText(Graphics g,Bitmap image,float x,float y,float opacity) {
         if(image==null || opacity<=.002f) return;
+        if(opacity>=.998f) { PaintMovingNotebookBitmap(g,image,x,y); return; }
         using(var tint=new ImageAttributes()) {
             tint.SetColorMatrix(new ColorMatrix { Matrix33=opacity });
             g.DrawImage(image,new[]{new PointF(x,y),new PointF(x+image.Width/scale,y),new PointF(x,y+image.Height/scale)},
@@ -148,8 +180,12 @@ sealed partial class Shelf
                 var body=g.Save();
                 g.SetClip(new RectangleF(row.Left+13,row.Bottom+1,Math.Max(1,row.Width-31),
                     Math.Max(0,NoteBodyHeight(note)*note.Reveal-5)),CombineMode.Intersect);
-                PaintResizeText(g,from.Body,31,row.Bottom+3,1-blend);
-                PaintResizeText(g,to.Body,31,row.Bottom+3,blend);
+                if(to.Body==null) PaintResizeText(g,from.Body,31,row.Bottom+3,1);
+                else if(from.Body==null) PaintResizeText(g,to.Body,31,row.Bottom+3,1);
+                else {
+                    PaintResizeText(g,from.Body,31,row.Bottom+3,1-blend);
+                    PaintResizeText(g,to.Body,31,row.Bottom+3,blend);
+                }
                 g.Restore(body);
             }
             DrawNoteAction(g,NotePixels(NoteActionBounds(row,true)),"copy",false,note.Copied,note.Copy.Enabled);
@@ -169,7 +205,7 @@ sealed partial class Shelf
         g.DrawImageUnscaled(resizeMotionSurface,Point.Empty);
         g.CompositingMode=CompositingMode.SourceOver;
         SatelliteLook.Setup(g,scale);
-        g.InterpolationMode=InterpolationMode.HighQualityBilinear;
+        g.InterpolationMode=InterpolationMode.NearestNeighbor;
         DrawHeader(g,HeaderCenter(ShadowInset),true);
         if(notebookOpen) PaintResizeNotes(g); else DrawContents(g,false);
         DrawResizeGrips(g,PanelFace(true));
@@ -198,6 +234,6 @@ sealed partial class Shelf
         resizeMotionFocus=null;
     }
     void DisposePanelResizeMotion() {
-        FinishPanelResizeMotion(); panelResizeFrames.Dispose();
+        FinishResize(false); FinishPanelResizeMotion(); panelResizeFrames.Dispose(); resizePreviewFrames.Dispose();
     }
 }
