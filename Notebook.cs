@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 sealed partial class Shelf
 {
-    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=60, NoteGap=12;
+    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=54, NoteGap=12;
     const float NoteStarInset=16, NoteTitleInset=28;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
@@ -461,9 +461,9 @@ sealed partial class Shelf
         try {
             flipButton.Bounds=PanelPixels(FlipButtonBounds(HeaderCenter(composition?ShadowInset:0)));
             bool visible=Visible && maskVisible==true;
-            flipButton.Visible=visible;
+            flipButton.Visible=visible && !panelResizeCommit;
             flipButton.AccessibleDescription=notebookOpen?"当前显示 Notes":"当前显示暂存区";
-            bool show=visible && notebookOpen && !notebookMotion.Enabled && !drawerOpen;
+            bool show=visible && notebookOpen && !notebookMotion.Enabled && !drawerOpen && !panelResizeCommit;
             addNoteButton.Visible=show;
             addNoteButton.Bounds=NotePixels(NoteAddBounds);
             if(notebookScale!=scale || notebookFont==null) {
@@ -505,7 +505,7 @@ sealed partial class Shelf
                 note.TitleInput.TabStop=note.Expanded && !note.Removing;
                 note.Editor.SetLayerVisible(show && !note.Removing && note.Expanded && note.Reveal>=.995f,viewport);
                 note.Copy.Enabled=note.Text.Length>0 || note.Title.Length>0;
-                if(!notebookMotion.Enabled) {
+                if(!notebookMotion.Enabled && !panelResizeCommit) {
                     if(!show || !NoteCardBounds(note).IntersectsWith(NoteViewport)) {
                         note.TitleInput.ReleasePrintedText(); note.Editor.ReleasePrintedText();
                     } else if(note.Reveal<=0) note.Editor.ReleasePrintedText();

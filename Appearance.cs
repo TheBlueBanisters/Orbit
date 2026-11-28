@@ -10,16 +10,19 @@ using System.Windows.Forms;
 
 sealed partial class Shelf
 {
-    readonly Image wordmark=Image.FromStream(typeof(Shelf).Assembly.GetManifestResourceStream("Orbit.Wordmark"));
+    GraphicsPath wordmark;
+    float wordmarkWidth;
+    readonly ImageAttributes brandTint=new ImageAttributes();
+    float brandTintDaylight=-1;
     bool IsDay { get { return theme=="day"; } }
     Color PanelColor { get { return ThemeColor(0x22252a,0xf5f8fa); } }
     Color Ink { get { return ThemeColor(0xeff1f5,0x1e2831); } }
     Color Muted { get { return ThemeColor(0xa6acb7,0x43515d); } }
     Color Ice { get { return ThemeColor(0x9eccef,0x21677e); } }
     Color LineColor { get { return ThemeColor(0xffffff,0x000000); } }
-    Color WordmarkInk { get { return ThemeColor(0xe1ebf0,0x56616a); } }
-    Color HeaderAccent { get { return ThemeColor(0x70dbe9,0x187f91); } }
-    Color HeaderGlow { get { return ThemeColor(0x49d7e6,0x31c3d0); } }
+    Color WordmarkInk { get { return ThemeColor(0xe1ebf0,0x916d25); } }
+    Color HeaderAccent { get { return ThemeColor(0x70dbe9,0xb68a27); } }
+    Color HeaderGlow { get { return ThemeColor(0x49d7e6,0xedbd50); } }
 
     const int Layered=0x80000;
     readonly ToolStripMenuItem themeMenu=new ToolStripMenuItem("颜色模式");
@@ -41,13 +44,14 @@ sealed partial class Shelf
     Rectangle paintedGlyph,paintedDrag;
     Bitmap panelShadow,drawerShadow;
     const int ShadowInset=6;
-    const float HeaderMarkX=19, HeaderMarkSize=24, HeaderWordX=47, HeaderWordHeight=14;
-    float brandCenter,wordmarkCenter;
-    float WordmarkWidth { get { return HeaderWordHeight*wordmark.Width/wordmark.Height; } }
+    const float HeaderMarkX=19, HeaderMarkSize=24, HeaderWordX=47, HeaderWordSize=18, HeaderWordTracking=-.3f;
+    float brandCenter;
+    float WordmarkWidth { get { return wordmarkWidth; } }
 
     void InitializeAppearance() {
         brandCenter=VisibleVerticalCenter((Bitmap)brandMark);
-        wordmarkCenter=VisibleVerticalCenter((Bitmap)wordmark);
+        wordmark=CreateHeaderWordmark();
+        wordmarkWidth=wordmark.GetBounds().Width;
         daylight=IsDay?1:0;
         themeMotion.Tick+=delegate {
             float progress=Math.Min(1,themeElapsed.ElapsedMilliseconds/220f);
@@ -153,7 +157,7 @@ sealed partial class Shelf
         satelliteButtonFrames.Dispose();
         CloseSatellites();
         if(drawerOpen) WatchDrawer(IntPtr.Zero);
-        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); motion.Dispose(); themeMotion.Dispose();
+        drawerTimer.Dispose(); brandMark.Dispose(); wordmark.Dispose(); brandTint.Dispose(); motion.Dispose(); themeMotion.Dispose();
         ReleasePanelSurface();
         if(panelShadow!=null) panelShadow.Dispose();
         if(drawerShadow!=null) drawerShadow.Dispose();
@@ -244,7 +248,7 @@ sealed partial class Shelf
     void QueueFrame(bool effectsOnly=false) {
         if(!ready || !composition || !Visible || !IsHandleCreated) return;
         panelDirty|=!effectsOnly;
-        if(queued || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
+        if(queued || panelResizeCommit || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         queued=true;
         BeginInvoke(new Action(PaintLayeredPanel));
     }
@@ -263,7 +267,7 @@ sealed partial class Shelf
         if(notebookMotion.Enabled) FinishNotebookFlip();
     }
     Rectangle PanelPixels(RectangleF region) {
-        return Rectangle.Intersect(ClientRectangle,Rectangle.FromLTRB(
+        return Rectangle.Intersect(PanelPaintRectangle,Rectangle.FromLTRB(
             (int)Math.Floor(region.Left*scale),(int)Math.Floor(region.Top*scale),
             (int)Math.Ceiling(region.Right*scale),(int)Math.Ceiling(region.Bottom*scale)));
     }
@@ -287,11 +291,12 @@ sealed partial class Shelf
             if(!PresentNoteLayout()) FinishNoteLayout();
             return;
         }
-        if(panelBackdrop==null || panelBackdrop.Size!=ClientSize) {
+        var paintSize=PanelPaintSize;
+        if(panelBackdrop==null || panelBackdrop.Size!=paintSize) {
             ReleasePanelSurface();
-            panelLayer=new CapsuleLayer(ClientSize);
+            panelLayer=new CapsuleLayer(paintSize);
             if(!panelLayer.Available) { UsePanelPaintFallback(); return; }
-            panelBackdrop=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+            panelBackdrop=new Bitmap(paintSize.Width,paintSize.Height,PixelFormat.Format32bppPArgb);
             panelDirty=true;
         }
 
@@ -321,7 +326,7 @@ sealed partial class Shelf
                 backdrop.Clear(Color.Transparent);
                 DrawPanel(backdrop,true,false,notebookOpen);
             }
-            dirty=ClientRectangle;
+            dirty=PanelPaintRectangle;
             g.DrawImageUnscaled(panelBackdrop,Point.Empty);
         } else {
             var glyphArea=JoinPaintAreas(paintedGlyph,glyph);
@@ -357,7 +362,7 @@ sealed partial class Shelf
                 g.Restore(saved);
             }
         }
-        if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
+        if(!PresentPanelFrame(panelLayer,dirty)) UsePanelPaintFallback();
     }
     protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false,true,notebookOpen); }
     static void TextLine(Graphics g,string text,string face,float size,Color color,RectangleF bounds,StringAlignment align) {
@@ -368,7 +373,8 @@ sealed partial class Shelf
             g.DrawString(text,font,brush,bounds,format);
     }
     RectangleF PanelFace(bool composed) {
-        var face=new RectangleF(0,0,ClientSize.Width/scale,ClientSize.Height/scale);
+        var size=PanelPaintSize;
+        var face=new RectangleF(0,0,size.Width/scale,size.Height/scale);
         if(composed) face.Inflate(-ShadowInset,-ShadowInset);
         return face;
     }
@@ -379,10 +385,11 @@ sealed partial class Shelf
         g.ResetTransform();
         g.InterpolationMode=InterpolationMode.HighQualityBilinear;
         int edge=(int)Math.Round(20*scale);
-        int[] source={0,40,56,96},x={0,edge,Width-edge,Width},y={0,edge,Height-edge,Height};
+        var extent=PanelPaintSize;
+        int[] source={0,40,56,96},x={0,edge,extent.Width-edge,extent.Width},y={0,edge,extent.Height-edge,extent.Height};
         using(var sample=new ImageAttributes()) {
             sample.SetWrapMode(WrapMode.TileFlipXY);
-            using(var center=new SolidBrush(Color.FromArgb(42,Color.Black))) g.FillRectangle(center,edge,edge,Width-2*edge,Height-2*edge);
+            using(var center=new SolidBrush(Color.FromArgb(42,Color.Black))) g.FillRectangle(center,edge,edge,extent.Width-2*edge,extent.Height-2*edge);
             for(int row=0;row<3;row++) for(int column=0;column<3;column++) {
                 if(row==1 && column==1) continue;
                 g.DrawImage(panelShadow,new Rectangle(x[column],y[row],x[column+1]-x[column],y[row+1]-y[row]),
@@ -471,6 +478,28 @@ sealed partial class Shelf
     bool BrandHit(Point p) {
         return BrandBounds(HeaderCenter(composition?ShadowInset:0)).Contains(p);
     }
+    static GraphicsPath CreateHeaderWordmark() {
+        var outline=new GraphicsPath(FillMode.Winding);
+        try {
+            using(var font=new Font("Comic Sans MS",HeaderWordSize,FontStyle.Regular,GraphicsUnit.Pixel))
+            using(var family=font.FontFamily)
+            using(var format=(StringFormat)StringFormat.GenericTypographic.Clone())
+            using(var sample=new Bitmap(1,1))
+            using(var measure=Graphics.FromImage(sample)) {
+                float x=0;
+                foreach(char letter in "Orbit") {
+                    string glyph=letter.ToString();
+                    outline.AddString(glyph,family,(int)FontStyle.Regular,HeaderWordSize,new PointF(x,0),format);
+                    x+=measure.MeasureString(glyph,font,PointF.Empty,format).Width+HeaderWordTracking;
+                }
+            }
+            var bounds=outline.GetBounds();
+            using(var align=new Matrix()) {
+                align.Translate(-bounds.Left,-bounds.Top-bounds.Height*.5f); outline.Transform(align);
+            }
+            return outline;
+        } catch { outline.Dispose(); throw; }
+    }
     void DrawBrand(Graphics g,float mid) {
         float lift=brandPressed?brandLift*.36f:brandLift;
         mid-=2*lift;
@@ -486,26 +515,28 @@ sealed partial class Shelf
             using(var shape=Rounded(plate,9))
             using(var fill=new LinearGradientBrush(plate,Alpha(LineColor,Mix(.10f,.039f,daylight)*brandLift),
                 Alpha(LineColor,Mix(.045f,.016f,daylight)*brandLift),LinearGradientMode.Vertical))
-            using(var rim=new Pen(Alpha(Ice,Mix(.24f,.14f,daylight)*brandLift),1/scale)) {
+            using(var rim=new Pen(Alpha(HeaderAccent,Mix(.24f,.14f,daylight)*brandLift),1/scale)) {
                 g.FillPath(fill,shape);
                 g.DrawPath(rim,shape);
             }
         }
-        g.DrawImage(brandMark,new RectangleF(HeaderMarkX,mid-HeaderMarkSize*brandCenter,HeaderMarkSize,HeaderMarkSize));
-        var wordBounds=new RectangleF(HeaderWordX,mid-HeaderWordHeight*wordmarkCenter,WordmarkWidth,HeaderWordHeight);
-        using(var tint=new ImageAttributes()) {
-            if(daylight>0) {
-                // Keep the transparent letter contours and replace their ink color.
-                var ink=WordmarkInk;
-                var matrix=new ColorMatrix(new[] {
-                    new float[5],new float[5],new float[5],new[]{0f,0f,0f,1f,0f},
-                    new[]{ink.R/255f,ink.G/255f,ink.B/255f,0f,1f}
-                });
-                tint.SetColorMatrix(matrix);
-            }
-            g.DrawImage(wordmark,new[]{wordBounds.Location,new PointF(wordBounds.Right,wordBounds.Top),
-                new PointF(wordBounds.Left,wordBounds.Bottom)},new RectangleF(0,0,wordmark.Width,wordmark.Height),GraphicsUnit.Pixel,tint);
+        if(brandTintDaylight!=daylight) {
+            float d=daylight;
+            // Retain the original relief and white highlights while shifting blue into amber.
+            brandTint.SetColorMatrix(new ColorMatrix(new[] {
+                new[]{1-d,.15f*d,.85f*d,0f,0f},
+                new[]{.2f*d,1-.15f*d,.15f*d,0f,0f},
+                new[]{.8f*d,0f,1-d,0f,0f},
+                new[]{0f,0f,0f,1f,0f},new[]{0f,0f,0f,0f,1f}
+            }));
+            brandTintDaylight=daylight;
         }
+        var mark=new RectangleF(HeaderMarkX,mid-HeaderMarkSize*brandCenter,HeaderMarkSize,HeaderMarkSize);
+        g.DrawImage(brandMark,new[]{mark.Location,new PointF(mark.Right,mark.Top),new PointF(mark.Left,mark.Bottom)},
+            new RectangleF(0,0,brandMark.Width,brandMark.Height),GraphicsUnit.Pixel,brandTint);
+        var placement=g.Save(); g.TranslateTransform(HeaderWordX,mid);
+        using(var ink=new SolidBrush(WordmarkInk)) g.FillPath(ink,wordmark);
+        g.Restore(placement);
     }
     void DrawHeader(Graphics g,float mid,bool drawEffects) {
         DrawBrand(g,mid);

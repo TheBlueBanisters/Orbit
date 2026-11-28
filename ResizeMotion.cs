@@ -17,7 +17,18 @@ sealed partial class Shelf
     IntPtr resizeMotionHost;
     Control resizeMotionFocus;
     float resizeMotionDuration,resizeMotionProgress;
-    bool resizeMotionFineTimer;
+    bool resizeMotionFineTimer,panelResizeCommit,panelPlacementPending;
+    Rectangle panelPlacementBounds;
+    Size PanelPaintSize { get { return panelPlacementPending?panelPlacementBounds.Size:ClientSize; } }
+    Rectangle PanelPaintRectangle { get { return new Rectangle(Point.Empty,PanelPaintSize); } }
+    bool PresentPanelFrame(CapsuleLayer layer,Rectangle dirty) {
+        if(!panelPlacementPending) return layer.Present(Handle,dirty);
+        if(!layer.PresentPlacement(Handle,panelPlacementBounds)) return false;
+        // Synchronize WinForms after the native layered-window placement.
+        UpdateBounds();
+        panelPlacementPending=false;
+        return true;
+    }
 
     sealed class ResizeNoteImage : IDisposable {
         public NoteEntry Note;
@@ -108,9 +119,10 @@ sealed partial class Shelf
                 reflow|=before.Notes[i].Row!=resizeMotionTo.Notes[i].Row || before.Notes[i].Height!=resizeMotionTo.Notes[i].Height;
             if(!reflow) { FinishPanelResizeMotion(); return; }
             ReleasePanelSurface();
-            resizeMotionSurface=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
+            var extent=PanelPaintSize;
+            resizeMotionSurface=new Bitmap(extent.Width,extent.Height,PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(resizeMotionSurface)) DrawPanel(g,true,false,false,true,false);
-            resizeMotionLayer=new CapsuleLayer(ClientSize);
+            resizeMotionLayer=new CapsuleLayer(extent);
             if(!resizeMotionLayer.Available) { FinishPanelResizeMotion(); return; }
             resizeMotionFocus=ActiveControl!=null && ActiveControl.Focused?ActiveControl:null;
             float distance=Math.Max(Math.Abs(before.Size.Width-PanelWidth),Math.Abs(before.Size.Height-PanelHeight));
@@ -209,7 +221,7 @@ sealed partial class Shelf
         DrawHeader(g,HeaderCenter(ShadowInset),true);
         if(notebookOpen) PaintResizeNotes(g); else DrawContents(g,false);
         DrawResizeGrips(g,PanelFace(true));
-        return resizeMotionLayer.PresentViewport(Handle,ClientSize);
+        return PresentPanelFrame(resizeMotionLayer,PanelPaintRectangle);
     }
     void FinishPanelResizeMotion() {
         panelResizeFrames.Stop();
@@ -218,7 +230,7 @@ sealed partial class Shelf
         if(hadState) {
             ApplyResizeLayout(1);
             if(notebookOpen) notebookWindowHeight=PanelHeight;
-            if(IsHandleCreated && GetParent(Handle)==resizeMotionHost && RectangleToScreen(ClientRectangle)!=resizeMotionTarget)
+            if(!panelPlacementPending && IsHandleCreated && GetParent(Handle)==resizeMotionHost && RectangleToScreen(ClientRectangle)!=resizeMotionTarget)
                 MovePanel(resizeMotionTarget,resizeMotionHost);
         }
         if(resizeMotionFrom!=null) { resizeMotionFrom.Dispose(); resizeMotionFrom=null; }

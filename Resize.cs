@@ -167,30 +167,49 @@ sealed partial class Shelf
         int oldScroll=scroll;
         var oldPositions=items.Select(i=>i.Position).ToArray();
         var transition=PreparePanelResizeMotion();
-        if(!MovePanel(target,host)) {
+        bool staged=composition && Visible && maskVisible==true;
+        if(!staged && !MovePanel(target,host)) {
             if(transition!=null) transition.Dispose();
             Notify("暂时无法调整 Orbit 尺寸。"); return;
         }
-        preferredPanelSize=new Size(proposedPanelSize.Width,notebookOpen?oldPreferred.Height:proposedPanelSize.Height);
-        if(notebookOpen) {
-            notebookWindowHeight=proposedPanelSize.Height;
-            if(proposedPanelSize.Height!=oldSize.Height) { preferredNotebookHeight=proposedPanelSize.Height; notebookCompact=false; }
+        panelResizeCommit=panelPlacementPending=staged;
+        panelPlacementBounds=target;
+        try {
+            preferredPanelSize=new Size(proposedPanelSize.Width,notebookOpen?oldPreferred.Height:proposedPanelSize.Height);
+            if(notebookOpen) {
+                notebookWindowHeight=proposedPanelSize.Height;
+                if(proposedPanelSize.Height!=oldSize.Height) { preferredNotebookHeight=proposedPanelSize.Height; notebookCompact=false; }
+            }
+            UsePanelSize(proposedPanelSize);
+            if(!Save()) {
+                preferredPanelSize=oldPreferred;
+                preferredNotebookHeight=oldNotesBase; notebookWindowHeight=oldNotesHeight; notebookCompact=oldCompact;
+                panelSize=oldSize; panelPlacementPending=false;
+                for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
+                if(!staged) MovePanel(resizeStart,host);
+                scroll=oldScroll;
+                RefreshItemLayout();
+                if(transition!=null) { transition.Dispose(); transition=null; }
+            } else {
+                CancelEmptyNoteRecall();
+            }
+            UpdateMask(true);
+            var before=transition; transition=null;
+            StartPanelResizeMotion(before,target,host);
+            // Publish geometry and its first complete frame together, including the no-animation path.
+            if(panelPlacementPending) PaintLayeredPanel();
+            if(panelPlacementPending) {
+                panelPlacementPending=false;
+                MovePanel(PanelScreenBounds(panelSize,resizeStart.Right,resizeStart.Top),host);
+                ReleasePanelSurface();
+            }
+        } finally {
+            if(transition!=null) transition.Dispose();
+            panelResizeCommit=panelPlacementPending=false;
+            UpdateMask(!obstructed);
+            SyncNotebookEditor();
+            Invalidate();
         }
-        UsePanelSize(proposedPanelSize);
-        if(!Save()) {
-            preferredPanelSize=oldPreferred;
-            preferredNotebookHeight=oldNotesBase; notebookWindowHeight=oldNotesHeight; notebookCompact=oldCompact;
-            panelSize=oldSize;
-            for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
-            MovePanel(resizeStart,host);
-            scroll=oldScroll;
-            RefreshItemLayout();
-            if(transition!=null) { transition.Dispose(); transition=null; }
-        } else {
-            CancelEmptyNoteRecall();
-        }
-        UpdateMask(true);
-        StartPanelResizeMotion(transition,target,host);
     }
     void DrawResizeGrips(Graphics g,RectangleF face) {
         float x=face.Left+3.5f,y=(Header+face.Bottom)*.5f;

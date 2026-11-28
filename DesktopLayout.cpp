@@ -124,6 +124,16 @@ extern "C" __declspec(dllexport) BOOL WINAPI PresentShelfExtent(SatelliteLayer* 
     BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
     return UpdateLayeredWindow(window,nullptr,nullptr,&extent,layer->dc,&origin,0,&blend,ULW_ALPHA);
 }
+extern "C" __declspec(dllexport) BOOL WINAPI PlaceShelfExtent(SatelliteLayer* layer,HWND window,int x,int y,int width,int height) {
+    if(!layer || width<=0 || height<=0 || width>layer->size.cx || height>layer->size.cy) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    POINT target{x,y},origin{};
+    SIZE extent{width,height};
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    return UpdateLayeredWindow(window,nullptr,&target,&extent,layer->dc,&origin,0,&blend,ULW_ALPHA);
+}
 extern "C" __declspec(dllexport) void WINAPI FreeSatelliteLayer(SatelliteLayer* layer) {
     SelectObject(layer->dc,layer->previous);
     DeleteObject(layer->image);
