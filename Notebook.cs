@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 sealed partial class Shelf
 {
-    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=72, NoteGap=12;
+    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=60, NoteGap=12;
     const float NoteStarInset=16, NoteTitleInset=28;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
@@ -326,6 +326,7 @@ sealed partial class Shelf
         DisposePanelResizeMotion();
         StopNotebookFlip();
         StopNoteMotion();
+        ReleaseNotebookFade();
         CancelEmptyNoteRecall();
         foreach(var flight in noteReturns.ToArray()) flight.Dispose();
         noteReturns.Clear();
@@ -557,13 +558,13 @@ sealed partial class Shelf
         if(notes.Count==0 && !notebookLoadFailed) TextLine(g,"还没有记录","Microsoft YaHei UI",12,Muted,
             NoteViewport,StringAlignment.Center);
     }
-    void DrawNotebook(Graphics g,RectangleF face,bool composed,bool effects=true,bool footer=true) {
+    void DrawNotebookRows(Graphics g) {
         var saved=g.Save();
         g.SetClip(NoteViewport,CombineMode.Intersect);
         foreach(var note in notes) {
             var row=note.Row;
             if(note.Removing) continue;
-            if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top) continue;
+            if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top || !g.IsVisible(NoteCardBounds(note))) continue;
             PaintNoteCard(g,note,row);
             note.TitleInput.PaintNotebook(g,scale);
             DrawNoteAction(g,note.Copy.Bounds,"copy",note.Copy.Hover || note.Copy.FocusVisible,note.Copied,note.Copy.Enabled);
@@ -581,7 +582,16 @@ sealed partial class Shelf
             new RectangleF(25,NoteListTop+12,PanelWidth-50,44),StringAlignment.Near);
         DrawNotebookEmpty(g);
         g.Restore(saved);
-        if(effects) DrawNotebookAmbient(g);
+    }
+    void DrawNotebook(Graphics g,RectangleF face,bool composed,bool effects=true,bool footer=true) {
+        if(!composed) DrawNotebookClipped(g,delegate(Graphics layer) {
+            DrawNotebookRows(layer);
+            if(effects && notebookOpen && !drawerOpen) PaintNotebookAmbient(layer);
+        });
+        else {
+            DrawNotebookClipped(g,DrawNotebookRows);
+            if(effects) DrawNotebookAmbient(g);
+        }
         if(footer) DrawNotebookFooter(g,1,effects);
         float total=NotesContentHeight(false),page=NoteViewport.Height;
         if(total>page) {

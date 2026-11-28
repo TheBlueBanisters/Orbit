@@ -106,6 +106,32 @@ sealed partial class Shelf
         g.DrawImage(noteMotionChrome,new Rectangle(0,Height-bottom,Width,bottom),
             new Rectangle(0,noteMotionChrome.Height-bottom,Width,bottom),GraphicsUnit.Pixel);
     }
+    void PaintMovingNotebookBitmap(Graphics g,Bitmap image,float x,float y) {
+        g.DrawImage(image,new RectangleF((float)System.Math.Round(x*scale)/scale,(float)System.Math.Round(y*scale)/scale,
+            image.Width/scale,image.Height/scale),new RectangleF(0,0,image.Width,image.Height),GraphicsUnit.Pixel);
+    }
+    void DrawMovingNotebookRows(Graphics g) {
+        var saved=g.Save();
+        g.SetClip(NoteViewport,CombineMode.Intersect);
+        foreach(var note in notes) {
+            var row=note.Row;
+            if(note.Removing) continue;
+            if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top || !g.IsVisible(NoteCardBounds(note))) continue;
+            PaintNoteCard(g,note,row);
+            var raster=g.Save();
+            g.InterpolationMode=InterpolationMode.NearestNeighbor;
+            if(note.MotionTitle!=null) PaintMovingNotebookBitmap(g,note.MotionTitle,row.Left,row.Top);
+            if(note.MotionBody!=null && note.Reveal>0) {
+                g.SetClip(new RectangleF(row.Left,row.Bottom,row.Width,NoteBodyHeight(note)*note.Reveal),CombineMode.Intersect);
+                PaintMovingNotebookBitmap(g,note.MotionBody,31,row.Bottom+3);
+            }
+            g.Restore(raster);
+            DrawNoteAction(g,NotePixels(NoteActionBounds(row,true)),"copy",false,note.Copied,note.Copy.Enabled);
+            DrawNoteAction(g,NotePixels(NoteActionBounds(row,false)),"toggle",false,false,true,note.Reveal);
+        }
+        DrawNotebookEmpty(g);
+        g.Restore(saved);
+    }
     bool PresentNoteLayout() {
         var g=noteMotionLayer.Graphics;
         g.ResetTransform(); g.ResetClip();
@@ -118,27 +144,7 @@ sealed partial class Shelf
         SatelliteLook.Setup(g,scale);
         DrawAnimatedHeaderGlyphs(g,HeaderCenter(ShadowInset));
         if(notebookOpen) {
-            g.SetClip(NoteViewport);
-            foreach(var note in notes) {
-                var row=note.Row;
-                if(note.Removing) continue;
-                if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top) continue;
-                PaintNoteCard(g,note,row);
-                var raster=g.Save();
-                g.ResetTransform();
-                if(note.MotionTitle!=null)
-                    g.DrawImageUnscaled(note.MotionTitle,(int)Math.Round(row.Left*scale),(int)Math.Round(row.Top*scale));
-                if(note.MotionBody!=null && note.Reveal>0) {
-                    var area=NotePixels(new RectangleF(row.Left,row.Bottom,row.Width,NoteBodyHeight(note)*note.Reveal));
-                    g.SetClip(area,CombineMode.Intersect);
-                    g.DrawImageUnscaled(note.MotionBody,(int)Math.Round(31*scale),(int)Math.Round((row.Bottom+3)*scale));
-                }
-                g.Restore(raster);
-                DrawNoteAction(g,NotePixels(NoteActionBounds(row,true)),"copy",false,note.Copied,note.Copy.Enabled);
-                DrawNoteAction(g,NotePixels(NoteActionBounds(row,false)),"toggle",false,false,true,note.Reveal);
-            }
-            DrawNotebookEmpty(g);
-            g.ResetClip();
+            DrawNotebookClipped(g,DrawMovingNotebookRows);
             DrawNotebookAmbient(g);
             DrawNotebookFooter(g);
         } else DrawContents(g,false);

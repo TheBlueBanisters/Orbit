@@ -144,13 +144,13 @@ sealed partial class Shelf
                 new RectangleF(0,0,image.Width,image.Height),GraphicsUnit.Pixel,tint);
         }
     }
-    void PaintResizeNotes(Graphics g) {
+    void PaintResizeNoteRows(Graphics g) {
         var saved=g.Save(); g.SetClip(NoteViewport,CombineMode.Intersect);
         float blend=Smooth(Fraction((resizeMotionProgress-.08f)/.84f));
         for(int i=0;i<resizeMotionTo.Notes.Count;i++) {
             var to=resizeMotionTo.Notes[i]; var from=resizeMotionFrom.Notes[i]; var note=to.Note;
             var row=note.Row;
-            if(!NoteCardBounds(note).IntersectsWith(NoteViewport)) continue;
+            if(!NoteCardBounds(note).IntersectsWith(NoteViewport) || !g.IsVisible(NoteCardBounds(note))) continue;
             PaintNoteCard(g,note,row);
             var title=g.Save();
             g.SetClip(new RectangleF(row.Left+NoteTitleInset,row.Top,Math.Max(1,row.Width-NoteTitleInset-75),NoteRowHeight),CombineMode.Intersect);
@@ -168,6 +168,9 @@ sealed partial class Shelf
             DrawNoteAction(g,NotePixels(NoteActionBounds(row,false)),"toggle",false,false,true,note.Reveal);
         }
         DrawNotebookEmpty(g); g.Restore(saved);
+    }
+    void PaintResizeNotes(Graphics g) {
+        DrawNotebookClipped(g,PaintResizeNoteRows);
         DrawNotebookAmbient(g); DrawNotebookFooter(g);
     }
     bool PresentPanelResizeMotion() {

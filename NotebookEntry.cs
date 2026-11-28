@@ -259,6 +259,7 @@ sealed partial class Shelf
                 if(!composing && TextLength==0)
                     TextRenderer.DrawText(g,cue,Font,new Rectangle(2,0,ClientSize.Width-2,Font.Height),shelf.NotebookCueInk,
                         TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+                shelf.PaintNativeNotebookFade(g,Bounds);
             }
         }
         protected override void Dispose(bool disposing) {

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 sealed partial class Shelf
@@ -16,6 +18,121 @@ sealed partial class Shelf
     Color NoteBoard { get { return ThemeColor(0x151e23,0xefece6); } }
     Color NoteFooterAccent { get { return ThemeColor(0x4ec9dc,0xd8a737); } }
     Color NoteAccent(NoteEntry note) { return ThemeColor(NoteNightAccents[note.ToneIndex],NoteDayAccents[note.ToneIndex]); }
+    const float NoteEdgeFadeHeight=14;
+    Bitmap notebookFadeStrip;
+    int[] notebookFadePixels;
+
+    float NotebookEdgeFadeStrength {
+        get {
+            float beyond=0;
+            foreach(var note in notes) if(!note.Removing)
+                beyond=Math.Max(beyond,NoteCardBounds(note).Bottom-NoteViewport.Bottom);
+            return Smooth(Fraction(beyond/8));
+        }
+    }
+    void ReleaseNotebookFade() {
+        if(notebookFadeStrip!=null) { notebookFadeStrip.Dispose(); notebookFadeStrip=null; }
+        notebookFadePixels=null;
+    }
+    void DrawNotebookClipped(Graphics g,Action<Graphics> paint) {
+        float strength=NotebookEdgeFadeStrength;
+        var band=RectangleF.FromLTRB(ShadowInset+1,NoteViewport.Bottom-NoteEdgeFadeHeight,
+            PanelWidth-ShadowInset-1,NoteGlowViewport.Bottom);
+        if(strength<=0 || !g.IsVisible(band)) { paint(g); return; }
+        if(!composition) {
+            paint(g);
+            PaintNotebookOpaqueFade(g,band,NoteEdgeFadeHeight,strength);
+            return;
+        }
+        var pixels=PanelPixels(band);
+        if(pixels.Width<=0 || pixels.Height<=0) { paint(g); return; }
+        var saved=g.Save();
+        g.SetClip(band,CombineMode.Exclude);
+        paint(g);
+        g.Restore(saved);
+        if(notebookFadeStrip==null || notebookFadeStrip.Width<pixels.Width || notebookFadeStrip.Height<pixels.Height) {
+            ReleaseNotebookFade();
+            int width=256,height=32;
+            while(width<pixels.Width) width*=2;
+            while(height<pixels.Height) height*=2;
+            notebookFadeStrip=new Bitmap(width,height,PixelFormat.Format32bppPArgb);
+            notebookFadePixels=new int[width*height];
+        }
+        using(var local=Graphics.FromImage(notebookFadeStrip)) {
+            local.Clear(Color.Transparent);
+            SatelliteLook.Setup(local,scale);
+            local.TranslateTransform(-pixels.Left/scale,-pixels.Top/scale);
+            local.SetClip(band,CombineMode.Intersect);
+            paint(local);
+        }
+        var data=notebookFadeStrip.LockBits(new Rectangle(Point.Empty,pixels.Size),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+        try {
+            // Keep premultiplied color and alpha together so the desktop material stays translucent.
+            int stride=data.Stride/4,count=stride*pixels.Height;
+            Marshal.Copy(data.Scan0,notebookFadePixels,0,count);
+            for(int y=0;y<pixels.Height;y++) {
+                float progress=Fraction(((pixels.Top+y+.5f)/scale-band.Top)/NoteEdgeFadeHeight);
+                int keep=255-(int)Math.Round(255*strength*Smooth(progress));
+                for(int x=0;x<pixels.Width;x++) {
+                    int i=y*stride+x,ink=notebookFadePixels[i];
+                    int a=(int)((uint)ink>>24),r=(ink>>16)&255,b=ink&255,green=(ink>>8)&255;
+                    notebookFadePixels[i]=((a*keep+127)/255<<24)|((r*keep+127)/255<<16)|
+                        ((green*keep+127)/255<<8)|(b*keep+127)/255;
+                }
+            }
+            Marshal.Copy(notebookFadePixels,0,data.Scan0,count);
+        } finally { notebookFadeStrip.UnlockBits(data); }
+        saved=g.Save();
+        g.CompositingMode=CompositingMode.SourceOver;
+        g.InterpolationMode=InterpolationMode.NearestNeighbor;
+        g.DrawImage(notebookFadeStrip,new RectangleF(pixels.Left/scale,pixels.Top/scale,pixels.Width/scale,pixels.Height/scale),
+            new RectangleF(0,0,pixels.Width,pixels.Height),GraphicsUnit.Pixel);
+        g.Restore(saved);
+    }
+    void PaintNativeNotebookFade(Graphics g,Rectangle control) {
+        float strength=NotebookEdgeFadeStrength;
+        if(composition || strength<=0) return;
+        int top=(int)Math.Round((NoteViewport.Bottom-NoteEdgeFadeHeight)*scale)-control.Top;
+        int height=Math.Max(1,(int)Math.Round(NoteEdgeFadeHeight*scale));
+        var band=new Rectangle(0,top,control.Width,height);
+        var visible=Rectangle.Intersect(new Rectangle(Point.Empty,control.Size),band);
+        if(visible.IsEmpty) return;
+        PaintNotebookOpaqueFade(g,visible,top,height,strength,control.Width);
+    }
+    void PaintNotebookOpaqueFade(Graphics g,Rectangle visible,int top,int height,float strength,int width) {
+        var band=new RectangleF(0,top,width,height);
+        var saved=g.Save(); g.SetClip(visible,CombineMode.Intersect);
+        PaintNotebookOpaqueFade(g,band,height,strength);
+        g.Restore(saved);
+    }
+    void PaintNotebookOpaqueFade(Graphics g,RectangleF band,float height,float strength) {
+        var edge=new RectangleF(band.X,band.Y,band.Width,height);
+        using(var fade=new LinearGradientBrush(edge,Alpha(NoteBoard,0),Alpha(NoteBoard,strength),LinearGradientMode.Vertical)) {
+            fade.InterpolationColors=new ColorBlend {
+                Positions=new[]{0f,.25f,.5f,.75f,1f},
+                Colors=new[]{Alpha(NoteBoard,0),Alpha(NoteBoard,.15625f*strength),Alpha(NoteBoard,.5f*strength),
+                    Alpha(NoteBoard,.84375f*strength),Alpha(NoteBoard,strength)}
+            };
+            g.FillRectangle(fade,edge);
+        }
+        if(band.Height>height) using(var fill=new SolidBrush(Alpha(NoteBoard,strength)))
+            g.FillRectangle(fill,band.X,band.Y+height,band.Width,band.Height-height);
+    }
+    void DrawNotebookRail(Graphics g,float outer,float inner,float y,Color accent,float opacity) {
+        float length=Math.Abs(inner-outer);
+        if(length<4) return;
+        var core=NoteTint(accent,Color.White,Mix(.18f,.05f,daylight));
+        foreach(float halo in new[]{1f,0f}) {
+            float alpha=opacity*(halo>0?.16f:1);
+            using(var brush=new LinearGradientBrush(new PointF(outer,y),new PointF(inner,y),Color.Transparent,Color.Transparent)) {
+                brush.InterpolationColors=new ColorBlend {
+                    Positions=new[]{0f,Math.Min(.3f,22/length),.65f,1-Math.Min(.25f,12/length),1f},
+                    Colors=new[]{Alpha(core,0),Alpha(core,.42f*alpha),Alpha(core,.66f*alpha),Alpha(core,.70f*alpha),Alpha(core,0)}
+                };
+                using(var line=new Pen(brush,halo>0?3.2f:1.05f)) g.DrawLine(line,outer,y,inner,y);
+            }
+        }
+    }
     RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-22,PanelHeight-58,44,44); } }
     RectangleF NoteGlowViewport {
         get { return RectangleF.FromLTRB(ShadowInset+1,Header+9,PanelWidth-ShadowInset-1,PanelHeight-NoteBottomInset+6); }
@@ -150,11 +267,16 @@ sealed partial class Shelf
     }
     void DrawNotebookAmbient(Graphics g) {
         if(!notebookOpen || drawerOpen) return;
+        DrawNotebookClipped(g,PaintNotebookAmbient);
+    }
+    void PaintNotebookAmbient(Graphics g) {
         AdvanceNotebookAmbient();
         var saved=g.Save();
         g.SetClip(NoteGlowViewport,CombineMode.Intersect);
         foreach(var note in VisibleNotebookNotes()) {
             var card=NoteCardBounds(note);
+            var haloBounds=card; haloBounds.Inflate(6,6);
+            if(!g.IsVisible(haloBounds)) continue;
             var accent=NoteAccent(note);
             float hover=note.Hover;
             if(note.TitleInput.Focused || note.Editor.Focused) hover=Math.Max(hover,.28f);
@@ -187,9 +309,9 @@ sealed partial class Shelf
         if(opacity<=0) return;
         var center=Center(NoteAddBounds);
         var accent=NoteFooterAccent;
-        if(guide) using(var line=new Pen(Alpha(accent,.34f*opacity),1f)) {
-            g.DrawLine(line,18,center.Y,center.X-21,center.Y);
-            g.DrawLine(line,center.X+21,center.Y,PanelWidth-18,center.Y);
+        if(guide) {
+            DrawNotebookRail(g,18,center.X-21,center.Y,accent,opacity);
+            DrawNotebookRail(g,PanelWidth-18,center.X+21,center.Y,accent,opacity);
         }
         if(!effects) return;
         bool lit=addNoteButton.Hover || addNoteButton.FocusVisible;
