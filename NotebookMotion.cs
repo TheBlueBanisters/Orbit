@@ -11,23 +11,6 @@ sealed partial class Shelf
     bool noteLayoutFineTimer,noteLayoutSuspended;
     Control noteMotionFocus;
 
-    static readonly int[] NoteNightFaces={0x2d527a,0x245f66,0x514a83,0x26597b,0x3e587c};
-    static readonly int[] NoteDayFaces={0xc9e1ff,0xbdede2,0xdcd2ff,0xc3e7fa,0xcfdafa};
-    static readonly int[] NoteNightEdges={0x91acc8,0x8fb9b7,0xaaa0cb,0x91b3cd,0xa1afc6};
-    static readonly int[] NoteDayEdges={0x8da7c3,0x8fb7ae,0xaca0c6,0x91afc1,0x9daabe};
-
-    void PaintNoteCard(Graphics g,NoteEntry note,RectangleF row) {
-        var card=new RectangleF(row.Left,row.Top,row.Width,NoteRowHeight+NoteBodyHeight(note)*note.Reveal);
-        using(var path=Rounded(card,7))
-        using(var fill=new SolidBrush(ThemeColor(NoteNightFaces[note.ToneIndex],NoteDayFaces[note.ToneIndex])))
-        using(var border=new Pen(Alpha(note.Expanded?Ice:ThemeColor(NoteNightEdges[note.ToneIndex],NoteDayEdges[note.ToneIndex]),
-            note.Expanded?Mix(.35f,.28f,daylight):.28f),1/scale)) {
-            g.FillPath(fill,path);
-            g.DrawPath(border,path);
-        }
-        if(note.Reveal>.01f) using(var line=new Pen(Alpha(LineColor,.08f*note.Reveal),1/scale))
-            g.DrawLine(line,row.Left+12,row.Bottom,row.Right-12,row.Bottom);
-    }
     Bitmap CaptureNotebookChrome() {
         var bitmap=new Bitmap(Width,Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(bitmap)) {
@@ -156,6 +139,7 @@ sealed partial class Shelf
             }
             DrawNotebookEmpty(g);
             g.ResetClip();
+            DrawNotebookAmbient(g);
             DrawNotebookFooter(g);
         } else DrawContents(g,false);
         return noteMotionLayer.PresentViewport(Handle,ClientSize);

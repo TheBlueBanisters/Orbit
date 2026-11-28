@@ -299,6 +299,7 @@ sealed partial class Shelf
         }
 
         UpdateRecyclerFrame();
+        AdvanceNotebookAmbient();
         var glyph=HeaderGlyphBounds();
         var drag=NotebookActive?Rectangle.Empty:MovingItemPixels();
         var g=panelLayer.Graphics;
@@ -322,6 +323,10 @@ sealed partial class Shelf
             RestorePanelArea(g,glyphArea);
             RestorePanelArea(g,dragArea);
             dirty=JoinPaintAreas(glyphArea,dragArea);
+            foreach(var area in NotebookEffectAreas()) {
+                RestorePanelArea(g,area);
+                dirty=JoinPaintAreas(dirty,area);
+            }
         }
         paintedGlyph=glyph;
         paintedDrag=drag;
@@ -334,6 +339,18 @@ sealed partial class Shelf
             g.Restore(clip);
         }
         if(!glyph.IsEmpty) DrawAnimatedHeaderGlyphs(g,HeaderCenter(ShadowInset));
+        if(notebookOpen) {
+            if(!drawerOpen) {
+                DrawNotebookAmbient(g);
+                DrawNotebookFooter(g,1,true,false);
+            } else {
+                var saved=g.Save();
+                var menu=drawerBounds; menu.Offset(DrawerOffset,0); menu.Inflate(10,10);
+                g.SetClip(menu,CombineMode.Exclude);
+                DrawNotebookFooter(g,.62f,true,false);
+                g.Restore(saved);
+            }
+        }
         if(!panelLayer.Present(Handle,dirty)) UsePanelPaintFallback();
     }
     protected override void OnPaint(PaintEventArgs e) { DrawPanel(e.Graphics,false,true,notebookOpen); }
@@ -376,16 +393,18 @@ sealed partial class Shelf
             Color.FromArgb(composed?Blend(224,230):255,showNotebook && !composed?PanelColor:ThemeColor(0x282c32,0xf9fbfc)),
             Color.FromArgb(composed?Blend(224,230):255,PanelColor),LinearGradientMode.Vertical))
         using(var border=new Pen(Color.FromArgb(dragging?170:26,dragging?Ice:LineColor),1/scale)) {
-            g.FillPath(fill,outline); g.DrawPath(border,outline);
+            g.FillPath(fill,outline);
             var clipping=g.Save(); g.SetClip(outline);
+            PaintNotebookBackdrop(g,face,composed,notebookFace);
             DrawHeader(g,HeaderCenter(face.Top),drawEffects);
             if(!headerOnly) {
-                if(showNotebook) DrawNotebook(g,face,composed);
+                if(showNotebook) DrawNotebook(g,face,composed,drawEffects);
                 else DrawContents(g,drawEffects);
             }
             DrawResizeGrips(g,face);
             if(drawerOpen) DrawDrawer(g);
             g.Restore(clipping);
+            g.DrawPath(border,outline);
         }
     }
     static void TintNativeTextMask(Bitmap bitmap,int[] pixels,Color ink) {

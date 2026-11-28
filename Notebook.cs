@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 sealed partial class Shelf
 {
-    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=76, NoteGap=12;
+    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=104, NoteGap=12;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
     readonly Timer notebookSave=new Timer { Interval=400 };
@@ -25,20 +25,20 @@ sealed partial class Shelf
     Bitmap notebookFront,notebookBack,flipChrome;
     float notebookScale,notebookFace,flipFrom,noteHeightFrom,noteHeightTo;
     int noteScroll,notebookWindowHeight;
-    bool notebookOpen,notebookDirty,notebookFineTimer,arrangingNotes,notebookLoadFailed,notebookRecovered,notebookSyncPending;
+    bool notebookCompact,notebookOpen,notebookDirty,notebookFineTimer,arrangingNotes,notebookLoadFailed,notebookRecovered,notebookSyncPending;
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
 
     string NotebookFile { get { return Path.Combine(Path.GetDirectoryName(file),"notes.xml"); } }
     string LegacyNotebookFile { get { return Path.Combine(Path.GetDirectoryName(file),"notes.txt"); } }
     bool NotebookActive { get { return notebookOpen || notebookMotion.Enabled; } }
-    Color NotebookInk { get { return ThemeColor(0xe6edf0,0x2b3740); } }
-    Color NotebookCueInk { get { return ThemeColor(0xc2cfdb,0x54626e); } }
+    Color NotebookInk { get { return ThemeColor(0xe7f0f4,0x302c26); } }
+    Color NotebookCueInk { get { return ThemeColor(0x9bb2bf,0x846f4f); } }
     RectangleF NoteViewport { get { return RectangleF.FromLTRB(18,NoteListTop,PanelWidth-18,PanelHeight-NoteBottomInset); } }
 
     void InitializeNotebook() {
         flipButton=new NotebookAction(this,"翻转暂存区与 Notes",delegate { FlipNotebook(); }) { TabIndex=0 };
-        addNoteButton=new NotebookAction(this,"新建笔记条目",AddNote) { Visible=false,TabIndex=1 };
+        addNoteButton=new NotebookAction(this,"新建笔记条目",AddNote) { Visible=false,TabIndex=1,AccessibleName="创建新日志" };
         Controls.Add(flipButton); Controls.Add(addNoteButton);
         LoadNotebook();
         notebookSave.Tick+=delegate { FlushNotebook(); };
@@ -86,8 +86,8 @@ sealed partial class Shelf
     }
     static string NoteText(string value) { return value.Replace("\r\n","\n").Replace('\r','\n'); }
     void AttachNote(NoteEntry note) {
-        if(note.ToneIndex<0) note.ToneIndex=notes.Count==0?0:(notes[notes.Count-1].ToneIndex+1)%NoteNightFaces.Length;
-        else note.ToneIndex%=NoteNightFaces.Length;
+        if(note.ToneIndex<0) note.ToneIndex=notes.Count==0?0:(notes[notes.Count-1].ToneIndex+1)%NoteNightAccents.Length;
+        else note.ToneIndex%=NoteNightAccents.Length;
         note.TitleInput=new NotebookEditor(this,false) { Text=note.Title,AccessibleName="条目标题",MaxLength=160,Font=noteTitleFont??Font };
         note.Editor=new NotebookEditor(this,true) { Text=NoteText(note.Text).Replace("\n","\r\n"),AccessibleName="条目正文",Font=notebookFont??Font };
         note.Copy=new NotebookAction(this,"复制条目正文",delegate { CopyNote(note); });
@@ -112,6 +112,7 @@ sealed partial class Shelf
         note.Toggle.GotFocus+=delegate { RevealNote(note); };
         AttachNoteTapGesture(note,note.TitleInput);
         AttachNoteTapGesture(note,note.Editor);
+        AttachNoteHover(note);
         UpdateNoteAccessibility(note);
         notes.Add(note);
         Controls.AddRange(new Control[]{note.TitleInput,note.Editor,note.Copy,note.Toggle});
@@ -196,11 +197,15 @@ sealed partial class Shelf
         if(!notebookOpen) return baseline;
         var screen=Screen.PrimaryScreen.WorkingArea;
         int maximum=(int)Math.Floor((screen.Bottom-RectangleToScreen(ClientRectangle).Top-12*scale)/scale);
-        return Math.Max(baseline,Math.Min(maximum,(int)Math.Ceiling(NoteListTop+NotesContentHeight(true)+NoteBottomInset)));
+        if(compactNotebookPending) return PanelHeight;
+        int required=(int)Math.Ceiling(NoteListTop+NotesContentHeight(true)+NoteBottomInset);
+        return Math.Max(notebookCompact?MinimumPanelHeight:baseline,Math.Min(maximum,required));
     }
     int NotebookPanelHeight(int baseline) {
-        if(notebookOpen || notebookMotion.Enabled || noteLayoutMotion.Enabled)
-            return Math.Max(baseline,notebookWindowHeight);
+        if(notebookMotion.Enabled || noteLayoutMotion.Enabled)
+            return notebookWindowHeight>0?Math.Max(MinimumPanelHeight,notebookWindowHeight):baseline;
+        if(notebookOpen)
+            return Math.Max(notebookCompact?MinimumPanelHeight:baseline,notebookWindowHeight);
         return baseline;
     }
     void RequestNoteLayout() {
@@ -346,7 +351,7 @@ sealed partial class Shelf
         using(var g=Graphics.FromImage(image)) {
             SatelliteLook.Setup(g,scale);
             g.SetClip(new RectangleF(ShadowInset,Header+1,PanelWidth-2*ShadowInset,PanelHeight-Header-ShadowInset-1));
-            if(back) DrawNotebook(g,PanelFace(true),true);
+            if(back) DrawNotebook(g,PanelFace(true),true,false,false);
             else DrawContents(g,false);
         }
         return image;
@@ -371,6 +376,7 @@ sealed partial class Shelf
         g.CompositingMode=CompositingMode.SourceOver;
         SatelliteLook.Setup(g,scale);
         DrawAnimatedHeaderGlyphs(g,HeaderCenter(ShadowInset));
+        PaintNotebookBackdrop(g,PanelFace(true),true,notebookFace);
         g.ResetTransform();
         g.InterpolationMode=InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode=PixelOffsetMode.Half;
@@ -380,6 +386,8 @@ sealed partial class Shelf
         float incoming=Smooth(Fraction((notebookFace-.32f)/.68f));
         PaintNotebookPlane(g,notebookFront,body,outgoing,1-outgoing,false);
         PaintNotebookPlane(g,notebookBack,body,1-incoming,incoming,true);
+        g.ResetClip(); SatelliteLook.Setup(g,scale);
+        DrawNotebookFooter(g,incoming);
         return panelLayer.Present(Handle,ClientRectangle);
     }
     static void PaintNotebookPlane(Graphics g,Bitmap image,Rectangle body,float depth,float opacity,bool incoming) {
@@ -432,7 +440,7 @@ sealed partial class Shelf
                 var title=noteTitleFont;
                 notebookScale=scale;
                 notebookFont=SatelliteLook.MakeTitleFont(14*scale);
-                noteTitleFont=SatelliteLook.MakeStatusFont(13.5f*scale);
+                noteTitleFont=SatelliteLook.MakeStatusFont(13.5f*scale,FontStyle.Bold);
                 foreach(var note in notes) { note.TitleInput.Font=noteTitleFont; note.Editor.Font=notebookFont; note.MeasureDirty=true; }
                 if(body!=null) body.Dispose();
                 if(title!=null) title.Dispose();
@@ -447,7 +455,7 @@ sealed partial class Shelf
             foreach(var note in notes) {
                 float body=NoteBodyHeight(note);
                 note.Row=new RectangleF(18,y,PanelWidth-36,NoteRowHeight);
-                note.TitleInput.Bounds=NotePixels(new RectangleF(31,y+7,PanelWidth-124,25));
+                note.TitleInput.Bounds=NotePixels(new RectangleF(48,y+7,PanelWidth-141,25));
                 note.Copy.Bounds=NotePixels(new RectangleF(PanelWidth-80,y+6,27,27));
                 note.Toggle.Bounds=NotePixels(new RectangleF(PanelWidth-49,y+6,27,27));
                 note.Editor.Bounds=NotePixels(new RectangleF(31,y+NoteRowHeight+3,PanelWidth-67,body-14));
@@ -524,34 +532,11 @@ sealed partial class Shelf
         using(var path=Rounded(box,5))
         using(var rim=new Pen(Alpha(Ice,.7f),1)) g.DrawPath(rim,path);
     }
-    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth-60,PanelHeight-62,36,36); } }
-    void DrawNotebookFooter(Graphics g) {
-        var box=NoteAddBounds;
-        bool lit=addNoteButton.Hover || addNoteButton.Focused,pressed=addNoteButton.Pressed;
-        var color=Ice;
-        using(var fill=new LinearGradientBrush(box,Alpha(color,pressed?.24f:lit?.19f:.12f),
-            Alpha(color,pressed?.15f:lit?.10f:.045f),LinearGradientMode.Vertical))
-        using(var rim=new Pen(Alpha(color,lit?.48f:.30f),1/scale)) {
-            g.FillEllipse(fill,box); g.DrawEllipse(rim,box);
-        }
-        float x=box.Left+box.Width*.5f-1,y=box.Top+box.Height*.5f;
-        using(var pen=new Pen(color,1.35f) { StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round }) {
-            g.DrawLines(pen,new[]{new PointF(x+4,y-2),new PointF(x+4,y-4),new PointF(x+1,y-7),
-                new PointF(x-5,y-7),new PointF(x-5,y+6),new PointF(x,y+6)});
-            g.DrawLines(pen,new[]{new PointF(x+1,y-7),new PointF(x+1,y-4),new PointF(x+4,y-4)});
-            g.DrawLine(pen,x+4,y+1,x+4,y+7); g.DrawLine(pen,x+1,y+4,x+7,y+4);
-            g.DrawLine(pen,x-2,y-1,x+1,y-1);
-        }
-        if(addNoteButton.Focused) {
-            box.Inflate(-2,-2);
-            using(var ring=new Pen(Alpha(color,.75f),1/scale)) g.DrawEllipse(ring,box);
-        }
-    }
     void DrawNotebookEmpty(Graphics g) {
         if(notes.Count==0 && !notebookLoadFailed) TextLine(g,"还没有记录","Microsoft YaHei UI",12,Muted,
             NoteViewport,StringAlignment.Center);
     }
-    void DrawNotebook(Graphics g,RectangleF face,bool composed) {
+    void DrawNotebook(Graphics g,RectangleF face,bool composed,bool effects=true,bool footer=true) {
         var saved=g.Save();
         g.SetClip(NoteViewport,CombineMode.Intersect);
         foreach(var note in notes) {
@@ -575,7 +560,8 @@ sealed partial class Shelf
             new RectangleF(25,NoteListTop+12,PanelWidth-50,44),StringAlignment.Near);
         DrawNotebookEmpty(g);
         g.Restore(saved);
-        DrawNotebookFooter(g);
+        if(effects) DrawNotebookAmbient(g);
+        if(footer) DrawNotebookFooter(g,1,effects);
         float total=NotesContentHeight(false),page=NoteViewport.Height;
         if(total>page) {
             float length=Math.Max(16,page*page/total);

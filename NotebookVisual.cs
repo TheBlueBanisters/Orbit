@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+sealed partial class Shelf
+{
+    static readonly int[] NoteNightAccents={0x69caff,0x4bd7ec,0x38ddc7,0x82c7f3,0x5acfe0};
+    static readonly int[] NoteDayAccents={0xd7a52b,0xeca044,0xef813b,0xddae45,0xe59a3c};
+    NoteEntry hoveredNote;
+    double notebookAmbientStamp;
+    bool notebookHoverAnimating;
+
+    Color NoteSurface { get { return ThemeColor(0x212a2f,0xfcfbf8); } }
+    Color NoteBoard { get { return ThemeColor(0x151e23,0xefece6); } }
+    Color NoteFooterAccent { get { return ThemeColor(0x4ec9dc,0xd8a737); } }
+    Color NoteAccent(NoteEntry note) { return ThemeColor(NoteNightAccents[note.ToneIndex],NoteDayAccents[note.ToneIndex]); }
+    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-22,PanelHeight-74,44,44); } }
+    RectangleF NoteGlowViewport {
+        get { return RectangleF.FromLTRB(ShadowInset+1,Header+9,PanelWidth-ShadowInset-1,PanelHeight-NoteBottomInset+6); }
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
+
+    static Color NoteTint(Color a,Color b,float t) {
+        return Color.FromArgb((int)Mix(a.R,b.R,t),(int)Mix(a.G,b.G,t),(int)Mix(a.B,b.B,t));
+    }
+    void PaintNotebookBackdrop(Graphics g,RectangleF face,bool composed,float amount) {
+        if(amount<=0) return;
+        var bounds=RectangleF.FromLTRB(face.Left,Header+1,face.Right,face.Bottom);
+        var state=g.Save();
+        using(var outline=Rounded(face,8)) g.SetClip(outline,CombineMode.Intersect);
+        g.SetClip(bounds,CombineMode.Intersect);
+        var source=ThemeColor(0x282c32,0xf9fbfc);
+        var atHeader=NoteTint(source,PanelColor,(Header+1-face.Top)/face.Height);
+        int alpha=composed?Blend(224,230):255;
+        using(var fill=new LinearGradientBrush(bounds,Color.FromArgb(alpha,NoteTint(atHeader,NoteBoard,amount)),
+            Color.FromArgb(alpha,NoteTint(PanelColor,NoteBoard,amount)),LinearGradientMode.Vertical)) {
+            g.CompositingMode=CompositingMode.SourceCopy;
+            g.FillRectangle(fill,bounds);
+        }
+        g.Restore(state);
+    }
+    static GraphicsPath NotebookStar(PointF center,float radius) {
+        var p=new GraphicsPath();
+        float x=center.X,y=center.Y,k=radius*.15f,h=radius*.48f;
+        p.AddBezier(x,y-radius,x+k,y-h,x+h,y-k,x+radius,y);
+        p.AddBezier(x+radius,y,x+h,y+k,x+k,y+h,x,y+radius);
+        p.AddBezier(x,y+radius,x-k,y+h,x-h,y+k,x-radius,y);
+        p.AddBezier(x-radius,y,x-h,y-k,x-k,y-h,x,y-radius);
+        p.CloseFigure();
+        return p;
+    }
+    static void PaintNotebookStar(Graphics g,PointF center,float radius,Color color,float opacity=1,float glow=0) {
+        if(glow>0) using(var halo=new GraphicsPath()) {
+            float reach=radius*2.4f;
+            halo.AddEllipse(center.X-reach,center.Y-reach,reach*2,reach*2);
+            using(var light=new PathGradientBrush(halo) {
+                CenterColor=Alpha(color,glow*opacity),SurroundColors=new[]{Alpha(color,0)}
+            }) g.FillPath(light,halo);
+        }
+        using(var star=NotebookStar(center,radius))
+        using(var fill=new SolidBrush(Alpha(color,opacity))) g.FillPath(fill,star);
+    }
+    RectangleF NoteCardBounds(NoteEntry note) {
+        return new RectangleF(note.Row.Left,note.Row.Top,note.Row.Width,NoteRowHeight+NoteBodyHeight(note)*note.Reveal);
+    }
+    void PaintNoteCard(Graphics g,NoteEntry note,RectangleF row) {
+        var card=NoteCardBounds(note);
+        var accent=NoteAccent(note);
+        using(var path=Rounded(card,7))
+        using(var fill=new SolidBrush(NoteSurface))
+        using(var border=new Pen(Alpha(accent,.73f),1.15f)) {
+            g.FillPath(fill,path); g.DrawPath(border,path);
+        }
+        PaintNotebookStar(g,new PointF(row.Left+13,row.Top+19),5.7f,accent);
+        if(note.Reveal>.01f) using(var line=new Pen(Alpha(LineColor,Mix(.065f,.055f,daylight)*note.Reveal),1/scale))
+            g.DrawLine(line,row.Left+12,row.Bottom,row.Right-12,row.Bottom);
+    }
+    void AttachNoteHover(NoteEntry note) {
+        foreach(var control in new Control[]{note.TitleInput,note.Editor,note.Copy,note.Toggle}) {
+            control.MouseEnter+=delegate { RefreshNotebookHover(); };
+            control.MouseMove+=delegate { RefreshNotebookHover(); };
+            control.MouseLeave+=delegate { RefreshNotebookHover(); };
+        }
+    }
+    NoteEntry NotebookPointerNote() {
+        if(!notebookOpen || notebookMotion.Enabled || noteLayoutMotion.Enabled || drawerOpen || !Visible) return null;
+        var point=System.Windows.Forms.Cursor.Position;
+        var window=WindowFromPoint(point);
+        if(window!=Handle && !IsChild(Handle,window)) return null;
+        var local=Logical(PointToClient(point));
+        if(!NoteViewport.Contains(local)) return null;
+        return notes.Find(note=>!note.Removing && NoteCardBounds(note).Contains(local));
+    }
+    void AdvanceNotebookAmbient() {
+        if(shuttingDown || Disposing || IsDisposed) return;
+        var target=NotebookPointerNote();
+        double now=headerGlyphClock.Elapsed.TotalSeconds;
+        float elapsed=(float)Math.Max(0,Math.Min(.1,now-notebookAmbientStamp));
+        notebookAmbientStamp=now;
+        bool motion=SystemInformation.IsMenuAnimationEnabled;
+        float ease=motion?1-(float)Math.Exp(-elapsed/.075f):1;
+        hoveredNote=target;
+        notebookHoverAnimating=false;
+        foreach(var note in notes) {
+            float goal=note==target?1:0;
+            note.Hover=Mix(note.Hover,goal,ease);
+            if(Math.Abs(note.Hover-goal)<.003f) note.Hover=goal;
+            else notebookHoverAnimating=true;
+        }
+        if(satelliteButtonFrames!=null)
+            satelliteButtonFrames.Interval=notebookHoverAnimating?16:NormalSatelliteFrameMs;
+    }
+    void RefreshNotebookHover() {
+        if(shuttingDown || Disposing || IsDisposed) return;
+        var old=hoveredNote;
+        AdvanceNotebookAmbient();
+        if(old==hoveredNote) return;
+        if(composition) QueueFrame(true);
+        else Invalidate();
+    }
+    IEnumerable<NoteEntry> VisibleNotebookNotes() {
+        foreach(var note in notes) {
+            if(note.Removing) continue;
+            var card=NoteCardBounds(note);
+            if(card.Bottom<NoteViewport.Top || card.Top>NoteViewport.Bottom) continue;
+            yield return note;
+        }
+    }
+    IEnumerable<Rectangle> NotebookEffectAreas() {
+        if(!notebookOpen) yield break;
+        var clip=PanelPixels(NoteGlowViewport);
+        if(!drawerOpen) foreach(var note in VisibleNotebookNotes()) {
+            var c=NoteCardBounds(note);
+            var areas=new[]{
+                new RectangleF(c.Left-6,c.Top-6,c.Width+12,14),
+                new RectangleF(c.Left-6,c.Bottom-8,c.Width+12,16),
+                new RectangleF(c.Left-6,c.Top+8,14,Math.Max(0,c.Height-16)),
+                new RectangleF(c.Right-8,c.Top+8,14,Math.Max(0,c.Height-16)),
+                new RectangleF(c.Left-3,c.Top+3,32,32)
+            };
+            foreach(var area in areas) {
+                var pixel=Rectangle.Intersect(PanelPixels(area),clip);
+                if(!pixel.IsEmpty) yield return pixel;
+            }
+        }
+        var footer=NoteAddBounds; footer.Inflate(7,7);
+        yield return PanelPixels(footer);
+    }
+    void DrawNotebookAmbient(Graphics g) {
+        if(!notebookOpen || drawerOpen) return;
+        AdvanceNotebookAmbient();
+        var saved=g.Save();
+        g.SetClip(NoteGlowViewport,CombineMode.Intersect);
+        foreach(var note in VisibleNotebookNotes()) {
+            var card=NoteCardBounds(note);
+            var accent=NoteAccent(note);
+            float hover=note.Hover;
+            if(note.TitleInput.Focused || note.Editor.Focused) hover=Math.Max(hover,.28f);
+            float pulse=SystemInformation.IsMenuAnimationEnabled?
+                .5f+.5f*(float)Math.Sin(HeaderAnimationSeconds*Math.PI*2/5.6+note.ToneIndex*.52):.5f;
+            using(var path=Rounded(card,7)) {
+                float halo=.018f+.022f*pulse+.10f*hover;
+                using(var outer=new Pen(Alpha(accent,halo*.38f),8))
+                using(var middle=new Pen(Alpha(accent,halo*.72f),5.5f))
+                using(var inner=new Pen(Alpha(accent,halo),3.2f))
+                using(var rim=new Pen(Alpha(accent,.22f+.22f*pulse+.42f*hover),1.35f+.40f*hover)) {
+                    g.DrawPath(outer,path); g.DrawPath(middle,path); g.DrawPath(inner,path); g.DrawPath(rim,path);
+                }
+            }
+            if(hover>.01f) {
+                var shadow=card; shadow.Offset(0,2);
+                using(var path=Rounded(shadow,8))
+                using(var pen=new Pen(Alpha(Color.Black,Mix(.055f,.025f,daylight)*hover),6)) {
+                    var clip=g.Save();
+                    g.SetClip(card,CombineMode.Exclude); g.DrawPath(pen,path); g.Restore(clip);
+                }
+            }
+            PaintNotebookStar(g,new PointF(card.Left+13,card.Top+19),5.7f,
+                NoteTint(accent,Color.White,.06f*pulse),1,.10f+.08f*hover);
+        }
+        g.Restore(saved);
+    }
+    void DrawNotebookFooter(Graphics g,float opacity=1,bool effects=true,bool guide=true) {
+        if(!addNoteButton.Enabled) opacity*=.35f;
+        if(opacity<=0) return;
+        var center=Center(NoteAddBounds);
+        var accent=NoteFooterAccent;
+        if(guide) using(var line=new Pen(Alpha(accent,.17f*opacity),1/scale)) {
+            g.DrawLine(line,18,center.Y,center.X-25,center.Y);
+            g.DrawLine(line,center.X+25,center.Y,PanelWidth-18,center.Y);
+        }
+        if(!effects) return;
+        bool lit=addNoteButton.Hover || addNoteButton.Focused;
+        float pulse=SystemInformation.IsMenuAnimationEnabled?
+            .5f+.5f*(float)Math.Sin(HeaderAnimationSeconds*Math.PI*2/5.6):.5f;
+        PaintNotebookStar(g,center,9.4f,accent,opacity,lit?.38f:.19f+.04f*pulse);
+        using(var ring=new Pen(Alpha(accent,(lit?.63f:.39f)*opacity),1.05f))
+            g.DrawEllipse(ring,center.X-12.6f,center.Y-12.6f,25.2f,25.2f);
+        float angle=(float)(HeaderAnimationSeconds*24%360);
+        using(var halo=new Pen(Alpha(accent,(lit?.11f:.055f)*opacity),4.2f))
+        using(var ring=new Pen(Alpha(accent,(lit?.98f:.87f)*opacity),lit?1.55f:1.3f) {
+            StartCap=LineCap.Round,EndCap=LineCap.Round
+        }) {
+            for(int i=0;i<3;i++) {
+                g.DrawArc(halo,center.X-17.5f,center.Y-17.5f,35,35,angle+i*120,94);
+                g.DrawArc(ring,center.X-17.5f,center.Y-17.5f,35,35,angle+i*120,94);
+            }
+        }
+        if(addNoteButton.Focused) using(var focus=new Pen(Alpha(accent,.62f*opacity),1/scale)) {
+            focus.DashStyle=DashStyle.Dot;
+            g.DrawEllipse(focus,center.X-21,center.Y-21,42,42);
+        }
+    }
+}

@@ -104,7 +104,7 @@ sealed partial class Shelf
             SatelliteLook.Setup(g,zoom);
             var local=new PointF(center.X/zoom,center.Y/zoom);
             float star=Smooth(Fraction((phase-.12f)/.7f));
-            SatelliteReceiver.PaintImpact(g,local,accent,Math.Min(115,ms),star,18);
+            SatelliteReceiver.PaintImpact(g,local,accent,Math.Min(115,ms),star,18,.14f);
             return collapseLayer.Present(Handle,new Point(sourceBounds.Left-(int)Math.Ceiling(30*zoom),
                 sourceBounds.Top-(int)Math.Ceiling(30*zoom)));
         }
@@ -136,7 +136,7 @@ sealed partial class Shelf
                 SatelliteFlight.PaintStreak(g,spine,nx,ny,1.1f,Alpha(accent,wake));
             }
             float size=Mix(18,8,Smooth(progress));
-            SatelliteReceiver.PaintImpact(g,center,accent,105,1,size);
+            SatelliteReceiver.PaintImpact(g,center,accent,105,1,size,.14f);
             return flightLayer.Present(Handle,origin);
         }
         void ReleaseSpace() {

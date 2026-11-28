@@ -66,13 +66,24 @@ sealed partial class Shelf
             UpdateSatelliteScheduleTimer();
         };
         satelliteButtonFrames.Tick+=delegate {
-            if(recyclerClockRunning) return;
+            if(shuttingDown || recyclerClockRunning) return;
             var atSatellite=WindowFromPoint(SatelliteOrigin());
             var flip=Center(FlipButtonBounds(HeaderCenter(composition?ShadowInset:0)));
             var atFlip=WindowFromPoint(PointToScreen(new Point((int)Math.Round(flip.X*scale),(int)Math.Round(flip.Y*scale))));
-            if(!IsOrbitAnimationSurface(atSatellite) && !IsOrbitAnimationSurface(atFlip)) return;
+            var footer=Center(NoteAddBounds);
+            bool notesVisible=notebookOpen && IsOrbitAnimationSurface(WindowFromPoint(PointToScreen(
+                new Point((int)Math.Round(footer.X*scale),(int)Math.Round(footer.Y*scale)))));
+            if(!IsOrbitAnimationSurface(atSatellite) && !IsOrbitAnimationSurface(atFlip) && !notesVisible) return;
+            AdvanceNotebookAmbient();
             if(composition) QueueFrame(true);
-            else Invalidate(HeaderGlyphBounds());
+            else {
+                Invalidate(HeaderGlyphBounds());
+                if(flipButton!=null && flipButton.Visible) flipButton.Invalidate();
+                if(notebookOpen) {
+                    foreach(var area in NotebookEffectAreas()) Invalidate(area);
+                    if(addNoteButton.Visible) addNoteButton.Invalidate();
+                }
+            }
         };
     }
     static bool IsOrbitAnimationSurface(IntPtr window) {

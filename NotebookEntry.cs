@@ -18,7 +18,7 @@ sealed partial class Shelf
         public readonly RecallTaps DeleteTaps=new RecallTaps(4,1000);
         public float Removal=1,RemovalFrom=1;
         public float RemovalTarget { get { return Removing && RemovalReady?0:1; } }
-        public float Reveal,From,BodyHeight=98;
+        public float Reveal,From,BodyHeight=98,Hover;
         public bool MeasureDirty=true;
         public Bitmap MotionTitle,MotionBody;
         public RectangleF Row;
@@ -66,7 +66,7 @@ sealed partial class Shelf
         }
         protected override void OnPaint(PaintEventArgs e) {
             if(shelf.composition) return;
-            e.Graphics.Clear(shelf.PanelColor);
+            e.Graphics.Clear(this==shelf.addNoteButton?shelf.NoteBoard:shelf.PanelColor);
             SatelliteLook.Setup(e.Graphics,shelf.scale);
             e.Graphics.TranslateTransform(-Left/shelf.scale,-Top/shelf.scale);
             if(this==shelf.flipButton) shelf.DrawFlipButton(e.Graphics,HeaderCenter(0));
@@ -143,7 +143,7 @@ sealed partial class Shelf
                 var state=g.Save();
                 g.TranslateTransform(target.X,target.Y);
                 g.ScaleTransform(1/scale,1/scale);
-                using(var brush=new SolidBrush(shelf.NotebookCueInk))
+                using(var brush=new SolidBrush(ruled?shelf.NotebookCueInk:shelf.NotebookInk))
                 using(var format=new StringFormat(StringFormatFlags.NoWrap) { LineAlignment=StringAlignment.Center })
                     g.DrawString(cue,Font,brush,new RectangleF(2,0,ClientSize.Width-2,Font.Height),format);
                 g.Restore(state);
@@ -174,7 +174,7 @@ sealed partial class Shelf
             int top,pitch;
             MeasureRows(first,out top,out pitch);
             int clearance=Math.Max(2,(int)Math.Round(2.25f*shelf.scale));
-            var rule=Color.FromArgb(36,shelf.ThemeColor(0x90acbf,0x617f94));
+            var rule=Color.FromArgb(22,shelf.ThemeColor(0x96b5c2,0x9b885f));
             var state=g.Save();
             g.SmoothingMode=SmoothingMode.None;
             using(var pen=new Pen(rule,1/zoom)) {

@@ -152,6 +152,9 @@ sealed partial class Shelf
             MovePanel(resizeStart,host);
             scroll=oldScroll;
             RefreshItemLayout();
+        } else {
+            notebookCompact=false;
+            CancelEmptyNoteRecall();
         }
         UpdateMask(true);
     }

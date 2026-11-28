@@ -462,6 +462,7 @@ sealed partial class Shelf : Form
         var resize=ResizeHit(e.Location);
         SetResizeHover(resize);
         var point=Logical(e.Location);
+        RefreshNotebookHover();
         bool overMenu=point.Y<Header && point.X>PanelWidth-45;
         bool overSatellite=SatelliteHit(point),overOrganize=OrganizeHit(point);
         bool overBrand=resize==ResizeEdge.None && BrandHit(point);

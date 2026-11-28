@@ -109,8 +109,9 @@ sealed partial class Shelf
             using(var pen=new Pen(enabled?(i==4?Muted:Ice):Alpha(Muted,.45f),1.25f)) {
                 pen.StartCap=pen.EndCap=LineCap.Round; pen.LineJoin=LineJoin.Round;
                 if(i==2) {
-                    g.DrawArc(pen,210,y-5,11,11,-155,285);
-                    g.DrawLines(pen,new[]{new PointF(208,y-1),new PointF(209,y-6),new PointF(214,y-5)});
+                    if(daylight>.01f) using(var badge=new SolidBrush(Alpha(Color.FromArgb(77,92,104),(enabled?.66f:.22f)*daylight)))
+                        g.FillEllipse(badge,206,y-9,18,18);
+                    PaintNotebookStar(g,new PointF(215,y),6,Color.White,enabled?1:.30f);
                 } else if(i==3) {
                     g.DrawLines(pen,new[]{new PointF(208,y+2),new PointF(208,y+5),new PointF(222,y+5),new PointF(222,y+2)});
                     g.DrawLine(pen,215,y-7,215,y+1);

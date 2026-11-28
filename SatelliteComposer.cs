@@ -879,7 +879,7 @@ sealed partial class Shelf
                     Alpha(echo>0?SatelliteLook.CoreDotColor(tone):ink,fade),echo);
             }
             if(vortex>0) PaintVortex(g,center,vortex);
-            if(impact) PaintImpact(g,center,accent,landing,appearance*(1-vortex)*impactOpacity,impactReach);
+            if(impact) PaintImpact(g,center,accent,landing,appearance*(1-vortex)*impactOpacity,impactReach,directArrival?.14f:.6666667f);
             return layer.Present(Handle,position);
         }
         void PaintVortex(Graphics g,PointF center,float alpha) {
@@ -892,7 +892,7 @@ sealed partial class Shelf
             shelf.PaintDust(g,center,alpha*.82f,pull,flow);
             if(elapsed<VortexCloseMs) shelf.PaintIntakeSurge(g,center,2.8,elapsed,SatelliteLook.WarningTone,alpha);
         }
-        public static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach) {
+        public static void PaintImpact(Graphics g,PointF center,Color accent,float milliseconds,float appearance,float maxReach,float whiten=.6666667f) {
             float bloom=Smooth(Fraction((milliseconds+17)/51))*appearance;
             float settle=Smooth(Fraction((milliseconds-88)/246));
             float intensity=bloom*Mix(1,.38f,settle)*(1-Smooth(Fraction((milliseconds-360)/(AfterimageMs-360))));
@@ -915,7 +915,7 @@ sealed partial class Shelf
                     SurroundColors=new[]{Alpha(accent,.12f*spillStrength)}
                 }) g.FillPath(spill,flare);
             }
-            Color light=Color.FromArgb((accent.R+510)/3,(accent.G+510)/3,(accent.B+510)/3);
+            Color light=Color.FromArgb((int)Mix(accent.R,255,whiten),(int)Mix(accent.G,255,whiten),(int)Mix(accent.B,255,whiten));
             using(var star=ImpactStar(center,reach*.97f,across*.97f,waist))
             using(var shine=new PathGradientBrush(star) {
                 CenterPoint=center,CenterColor=Alpha(light,intensity),

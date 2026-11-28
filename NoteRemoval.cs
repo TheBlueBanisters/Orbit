@@ -20,8 +20,7 @@ sealed partial class Shelf
     Point noteTapPoint;
     readonly List<NoteReturnFlight> noteReturns=new List<NoteReturnFlight>();
     readonly Queue<string> emptyNoteRecalls=new Queue<string>();
-    bool emptyNotesAfterSatellites,emptyNoteRecallQueued;
-    Color NoteReturnAccent { get { return ThemeColor(0xffffff,0xe5c46f); } }
+    bool emptyNotesAfterSatellites,emptyNoteRecallQueued,compactNotebookPending;
     bool CanRestoreNote { get { return deletedNotes.Count>0 && !notebookLoadFailed && !shuttingDown; } }
 
     static XElement NoteElement(NoteEntry note) {
@@ -116,6 +115,7 @@ sealed partial class Shelf
         return true;
     }
     Bitmap SnapshotNote(NoteEntry note,out Rectangle screen) {
+        if(composition && (panelDirty || queued || noteLayoutMotion.Enabled)) PaintLayeredPanel();
         var card=new RectangleF(note.Row.Left,note.Row.Top,note.Row.Width,
             NoteRowHeight+NoteBodyHeight(note)*note.Reveal);
         card=RectangleF.Intersect(card,NoteViewport);
@@ -201,7 +201,7 @@ sealed partial class Shelf
         RequestNoteLayout();
     }
     void ReturnNote(NoteEntry note,Bitmap image,Rectangle bounds) {
-        var accent=NoteReturnAccent;
+        var accent=NoteAccent(note);
         var target=SatelliteReception(SatelliteOrigin());
         target.WaitForSatellite();
         if(!SystemInformation.IsMenuAnimationEnabled) {
@@ -228,14 +228,16 @@ sealed partial class Shelf
         if(!notebookOpen) return;
         foreach(var note in notes)
             if(!note.Removing && IsEmptyNote(note) && !emptyNoteRecalls.Contains(note.Id)) emptyNoteRecalls.Enqueue(note.Id);
+        if(emptyNoteRecalls.Count>0) compactNotebookPending=true;
         QueueEmptyNoteRecall();
     }
     void CancelEmptyNoteRecall() {
         emptyNotesAfterSatellites=false;
+        compactNotebookPending=false;
         emptyNoteRecalls.Clear();
     }
     void QueueEmptyNoteRecall() {
-        if(shuttingDown || emptyNoteRecalls.Count==0 || emptyNoteRecallQueued || !IsHandleCreated) return;
+        if(shuttingDown || (emptyNoteRecalls.Count==0 && !compactNotebookPending) || emptyNoteRecallQueued || !IsHandleCreated) return;
         emptyNoteRecallQueued=true;
         BeginInvoke(new Action(AdvanceEmptyNoteRecalls));
     }
@@ -243,6 +245,10 @@ sealed partial class Shelf
         emptyNoteRecallQueued=false;
         if(shuttingDown || !notebookOpen || SatelliteCount!=0 || satelliteFlights.Count!=0) { CancelEmptyNoteRecall(); return; }
         if(notebookMotion.Enabled || noteLayoutMotion.Enabled || noteReturns.Any(flight=>!flight.HandoffReady)) return;
+        if(emptyNoteRecalls.Count==0) {
+            if(noteReturns.Count==0 && !notes.Any(note=>note.Removing)) CompactNotebookAfterRecall();
+            return;
+        }
         while(emptyNoteRecalls.Count>0) {
             var id=emptyNoteRecalls.Dequeue();
             var note=notes.Find(item=>item.Id==id);
@@ -251,5 +257,15 @@ sealed partial class Shelf
             if(!DeleteNote(note)) CancelEmptyNoteRecall();
             return;
         }
+        QueueEmptyNoteRecall();
+    }
+    void CompactNotebookAfterRecall() {
+        if(!compactNotebookPending) return;
+        compactNotebookPending=false;
+        int required=(int)Math.Ceiling(NoteListTop+NotesContentHeight(true)+NoteBottomInset);
+        if(required>PanelHeight) return;
+        notebookCompact=true;
+        noteScroll=0;
+        RequestNoteLayout();
     }
 }
