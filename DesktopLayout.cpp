@@ -173,6 +173,19 @@ extern "C" __declspec(dllexport) HICON WINAPI FileIcon(const wchar_t* path,int p
 struct DesktopItem {
     PITEMID_CHILD id = nullptr;
     POINT point{};
+    DesktopItem() = default;
+    DesktopItem(const DesktopItem&) = delete;
+    DesktopItem& operator=(const DesktopItem&) = delete;
+    DesktopItem(DesktopItem&& other) noexcept : id(other.id), point(other.point) { other.id = nullptr; }
+    DesktopItem& operator=(DesktopItem&& other) noexcept {
+        if (this != &other) {
+            CoTaskMemFree(id);
+            id = other.id;
+            point = other.point;
+            other.id = nullptr;
+        }
+        return *this;
+    }
     ~DesktopItem() { CoTaskMemFree(id); }
 };
 
@@ -210,14 +223,27 @@ static HRESULT openDesktopView(ComPtr<IFolderView>& view, HWND& list) {
 }
 
 static HRESULT readDesktopGrid(IFolderView* view, POINT& step, std::vector<DesktopItem>& items) {
-    int count=0;
-    HRESULT hr;
-    if (FAILED(hr=view->GetSpacing(&step)) || FAILED(hr=view->ItemCount(SVGIO_ALLVIEW,&count))) return hr;
-    if (step.x<=0 || step.y<=0 || count<0) return E_FAIL;
-    items=std::vector<DesktopItem>(count);
-    for (int i=0;i<count;++i) {
-        auto& item=items[i];
-        if (FAILED(hr=view->Item(i,&item.id)) || FAILED(hr=view->GetItemPosition(item.id,&item.point))) return hr;
+    HRESULT hr = E_FAIL;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        int count = 0;
+        if (FAILED(hr = view->GetSpacing(&step)) || FAILED(hr = view->ItemCount(SVGIO_ALLVIEW, &count))) return hr;
+        if (step.x <= 0 || step.y <= 0 || count < 0) return E_FAIL;
+        items.clear();
+        items.reserve(count);
+        bool stale = false;
+        for (int i = 0; i < count; ++i) {
+            DesktopItem item;
+            if (FAILED(view->Item(i, &item.id)) || !item.id || FAILED(view->GetItemPosition(item.id, &item.point))) {
+                int currentCount = 0;
+                if (SUCCEEDED(view->ItemCount(SVGIO_ALLVIEW, &currentCount)) && currentCount != count) {
+                    stale = true;
+                    break;
+                }
+                continue;
+            }
+            items.push_back(std::move(item));
+        }
+        if (!stale) return S_OK;
     }
     return S_OK;
 }
@@ -315,14 +341,15 @@ static HRESULT clearCorner(RECT panel, RECT work, int mode, int* collisions) {
         ids.push_back(items[i].id); targets.push_back(best); occupied[i]=best;
     }
     hr=view->SelectAndPositionItems(static_cast<UINT>(ids.size()),ids.data(),targets.data(),SVSI_POSITIONITEM);
-    if (FAILED(hr)) return hr;
-    // Confirm Explorer accepted the positions before displaying the shelf.
+    // Re-read the live desktop grid so icons deleted concurrently do not look like failures.
+    std::vector<DesktopItem> latest;
+    HRESULT reread=readDesktopGrid(view.Get(),step,latest);
+    if (FAILED(reread)) return FAILED(hr) ? hr : reread;
     *collisions=0;
-    for (auto& item : items) {
-        POINT actual;
-        if (FAILED(hr=view->GetItemPosition(item.id,&actual))) return hr;
-        if (intersects(footprint(actual,step),reserved)) ++*collisions;
+    for (const auto& item : latest) {
+        if (intersects(footprint(item.point,step),reserved)) ++*collisions;
     }
+    if (FAILED(hr) && *collisions>0) return hr;
     return S_OK;
 }
 

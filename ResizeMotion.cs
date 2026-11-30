@@ -33,7 +33,7 @@ sealed partial class Shelf
     sealed class ResizeNoteImage : IDisposable {
         public NoteEntry Note;
         public RectangleF Row;
-        public float Height;
+        public float Height,Reveal;
         public Bitmap Title,Body;
         public void Dispose() {
             if(Title!=null) Title.Dispose();
@@ -55,6 +55,23 @@ sealed partial class Shelf
     [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
     [return:System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    bool lowMemory;
+    void UpdateMemoryPressure() {
+        const ulong MiB=1024*1024;
+        var status=new MemoryStatus { Length=(uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(MemoryStatus)) };
+        if(!GlobalMemoryStatusEx(ref status)) return;
+        bool constrained=lowMemory
+            ?(status.Load>=78 || status.AvailablePhysical<768*MiB)
+            :(status.Load>=85 || status.AvailablePhysical<512*MiB);
+        if(constrained==lowMemory) return;
+        lowMemory=constrained;
+        if(lowMemory) {
+            ReleaseTextMaskScratch();
+            ReleaseRecyclerTextures();
+            if(!notebookOpen) ReleaseNotebookFade();
+        }
+        UpdateSatelliteFrameInterval();
+    }
     bool CanBufferPanelMotion(int width=0,int height=0) {
         const ulong MiB=1024*1024;
         ulong pixels=(ulong)Math.Ceiling((width>0?width:PanelWidth)*scale)*(ulong)Math.Ceiling((height>0?height:PanelHeight)*scale);
@@ -74,7 +91,7 @@ sealed partial class Shelf
             foreach(var item in items) state.Items.Add(item.Position);
             if(!notebookOpen) return state;
             foreach(var note in notes) {
-                var cached=new ResizeNoteImage { Note=note,Row=note.Row,Height=NoteBodyHeight(note) };
+                var cached=new ResizeNoteImage { Note=note,Row=note.Row,Height=NoteBodyHeight(note),Reveal=note.Reveal };
                 state.Notes.Add(cached);
                 if(!NoteCardBounds(note).IntersectsWith(NoteViewport)) continue;
                 ResizeNoteImage previous=null;
@@ -116,7 +133,8 @@ sealed partial class Shelf
             for(int i=0;i<before.Items.Count && i<resizeMotionTo.Items.Count;i++)
                 reflow|=before.Items[i]!=resizeMotionTo.Items[i];
             for(int i=0;i<before.Notes.Count && i<resizeMotionTo.Notes.Count;i++)
-                reflow|=before.Notes[i].Row!=resizeMotionTo.Notes[i].Row || before.Notes[i].Height!=resizeMotionTo.Notes[i].Height;
+                reflow|=before.Notes[i].Row!=resizeMotionTo.Notes[i].Row || before.Notes[i].Height!=resizeMotionTo.Notes[i].Height ||
+                    before.Notes[i].Reveal!=resizeMotionTo.Notes[i].Reveal;
             if(!reflow) { FinishPanelResizeMotion(); return; }
             ReleasePanelSurface();
             var extent=PanelPaintSize;
@@ -156,6 +174,7 @@ sealed partial class Shelf
             to.Note.Row=new RectangleF(Mix(from.Row.Left,to.Row.Left,progress),Mix(from.Row.Top,to.Row.Top,progress),
                 to.Row.Width,NoteRowHeight);
             to.Note.BodyHeight=Mix(from.Height,to.Height,progress);
+            to.Note.Reveal=Mix(from.Reveal,to.Reveal,progress);
         }
     }
     void AdvancePanelResizeMotion() {

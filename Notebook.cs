@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 sealed partial class Shelf
 {
-    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=54, NoteGap=12;
+    const float NoteRowHeight=38, NoteListTop=64, NoteBottomInset=45, NoteGap=12;
     const float NoteStarInset=16, NoteTitleInset=28;
     readonly List<NoteEntry> notes=new List<NoteEntry>();
     readonly Timer notebookMotion=new Timer { Interval=15 };
@@ -302,6 +302,7 @@ sealed partial class Shelf
     void ScrollNotes(int delta) {
         if(notebookMotion.Enabled) return;
         if(noteLayoutMotion.Enabled) FinishNoteLayout();
+        foreach(var flight in noteRestores.ToArray()) flight.Cancel();
         ResetNoteTaps();
         int page=Math.Max(1,(int)NoteViewport.Height);
         int maximum=Math.Max(0,(int)Math.Ceiling(NotesContentHeight(false))-page);
@@ -340,6 +341,8 @@ sealed partial class Shelf
         CancelEmptyNoteRecall();
         foreach(var flight in noteReturns.ToArray()) flight.Dispose();
         noteReturns.Clear();
+        foreach(var flight in noteRestores.ToArray()) flight.Dispose();
+        noteRestores.Clear();
         notebookMotion.Dispose(); notebookSave.Dispose(); noteLayoutMotion.Dispose(); noteFeedback.Dispose();
         foreach(var note in notes) note.Dispose();
         if(flipButton!=null) flipButton.Dispose();
@@ -351,6 +354,7 @@ sealed partial class Shelf
         FinishPanelResizeMotion();
         if(shuttingDown || resizing!=ResizeEdge.None || held!=null || exporting!=null || dragging) return;
         if(noteLayoutMotion.Enabled) FinishNoteLayout();
+        foreach(var flight in noteRestores.ToArray()) flight.Cancel();
         ResetNoteTaps();
         if(notebookOpen) notebookWindowHeight=PanelHeight;
         notebookOpen=!notebookOpen;
@@ -444,6 +448,7 @@ sealed partial class Shelf
         StopNotebookFlip();
         notebookFace=notebookOpen?1:0;
         SyncNotebookEditor();
+        if(!notebookOpen) ReleaseIdleResources(false);
         Cursor=Cursors.Default;
         if(WindowFromPoint(System.Windows.Forms.Cursor.Position)==Handle) System.Windows.Forms.Cursor.Current=Cursor;
         RequestNoteLayout(notebookOpen);
@@ -497,13 +502,13 @@ sealed partial class Shelf
                 note.Editor.SetInk(NotebookInk,composition);
                 foreach(var control in new Control[]{note.TitleInput,note.Copy,note.Toggle}) {
                     control.TabIndex=tab++;
-                    bool active=show && !note.Removing && (control!=note.TitleInput || (note.Expanded && note.Reveal>=.995f));
+                    bool active=show && !note.Removing && !note.Restoring && (control!=note.TitleInput || (note.Expanded && note.Reveal>=.995f));
                     SetNoteVisibility(control,active,viewport);
                 }
                 note.Editor.TabIndex=tab++;
-                note.TitleInput.ReadOnly=notebookLoadFailed || !note.Expanded || note.Removing;
-                note.TitleInput.TabStop=note.Expanded && !note.Removing;
-                note.Editor.SetLayerVisible(show && !note.Removing && note.Expanded && note.Reveal>=.995f,viewport);
+                note.TitleInput.ReadOnly=notebookLoadFailed || !note.Expanded || note.Removing || note.Restoring;
+                note.TitleInput.TabStop=note.Expanded && !note.Removing && !note.Restoring;
+                note.Editor.SetLayerVisible(show && !note.Removing && !note.Restoring && note.Expanded && note.Reveal>=.995f,viewport);
                 note.Copy.Enabled=note.Text.Length>0 || note.Title.Length>0;
                 if(!notebookMotion.Enabled && !panelResizeCommit) {
                     if(!show || !NoteCardBounds(note).IntersectsWith(NoteViewport)) {
@@ -556,7 +561,7 @@ sealed partial class Shelf
         g.TranslateTransform(center.X,center.Y);
         float angle=(float)(HeaderAnimationSeconds*22%360);
         g.RotateTransform(angle);
-        foreach(float width in new[]{3.8f,1.35f})
+        foreach(float width in HeaderStrokeWidths)
         using(var pen=new Pen(width>2?Alpha(HeaderGlow,Mix(.17f,.13f,daylight)):HeaderAccent,width) {
             StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
         }) {
@@ -602,7 +607,7 @@ sealed partial class Shelf
         g.SetClip(NoteViewport,CombineMode.Intersect);
         foreach(var note in notes) {
             var row=note.Row;
-            if(note.Removing) continue;
+            if(note.Removing || note.Restoring) continue;
             if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top || !g.IsVisible(NoteCardBounds(note))) continue;
             PaintNoteCard(g,note,row);
             note.TitleInput.PaintNotebook(g,scale);
@@ -625,7 +630,7 @@ sealed partial class Shelf
     void DrawNotebook(Graphics g,RectangleF face,bool composed,bool effects=true,bool footer=true) {
         if(!composed) DrawNotebookClipped(g,delegate(Graphics layer) {
             DrawNotebookRows(layer);
-            if(effects && notebookOpen && !drawerOpen) PaintNotebookAmbient(layer);
+            if(effects && notebookOpen && !drawerOpen) { AdvanceNotebookAmbient(); PaintNotebookAmbient(layer); }
         });
         else {
             DrawNotebookClipped(g,DrawNotebookRows);
@@ -653,9 +658,14 @@ sealed partial class Shelf
         }) {
             if(copied) g.DrawLines(pen,new[]{new PointF(center.X-4,center.Y),new PointF(center.X-1,center.Y+3),new PointF(center.X+5,center.Y-4)});
             else if(kind=="copy") {
-                using(var path=Rounded(new RectangleF(center.X-2.5f,center.Y-3,7,8),1.6f)) g.DrawPath(pen,path);
-                g.DrawLines(pen,new[]{new PointF(center.X+1.5f,center.Y-5.5f),new PointF(center.X-5,center.Y-5.5f),
-                    new PointF(center.X-5,center.Y+1.5f)});
+                using(var front=Rounded(new RectangleF(center.X-2.5f,center.Y-3,7,8),1.6f)) g.DrawPath(pen,front);
+                using(var back=new GraphicsPath()) {
+                    float r=1.6f,left=center.X-5,top=center.Y-5.5f;
+                    back.AddLine(center.X+1.5f,top,left+r,top);
+                    back.AddArc(left,top,r*2,r*2,270,-90);
+                    back.AddLine(left,top+r,left,center.Y+1.5f);
+                    g.DrawPath(pen,back);
+                }
             } else {
                 var state=g.Save();
                 g.TranslateTransform(center.X,center.Y); g.RotateTransform(180*reveal);

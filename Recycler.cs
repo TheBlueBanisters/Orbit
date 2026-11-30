@@ -33,7 +33,6 @@ sealed partial class Shelf
     bool RecyclerVisible { get { return recyclerOpening.IsRunning; } }
 
     void InitializeRecycler() {
-        CreateRecyclerTextures(out recyclerDepth,out recyclerDayDepth,out recyclerNebula);
         recyclerFrameAction=RenderRecyclerPulse;
         recyclerFrames=new System.Threading.Timer(PostRecyclerPulse,null,
             System.Threading.Timeout.Infinite,System.Threading.Timeout.Infinite);

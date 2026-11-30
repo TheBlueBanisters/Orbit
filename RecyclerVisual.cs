@@ -26,8 +26,13 @@ sealed partial class Shelf
         public RectangleF Bounds;
     }
 
+    void EnsureRecyclerTextures() {
+        if(recyclerDepth==null || recyclerDayDepth==null || recyclerNebula==null)
+            CreateRecyclerTextures(out recyclerDepth,out recyclerDayDepth,out recyclerNebula);
+    }
     void PaintNebula(Graphics g,PointF center,float fade,float pull,bool animate,double seconds) {
         if(fade<.01f) return;
+        EnsureRecyclerTextures();
         float radius=Mix(9,VortexRadius+.8f*pull,fade);
         var disc=new RectangleF(-radius,-radius,2*radius,2*radius);
         var state=g.Save();

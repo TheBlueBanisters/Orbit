@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -92,6 +93,7 @@ sealed partial class Shelf
         if(edge==ResizeEdge.None || shuttingDown || organizing || obstructed || noteLayoutMotion.Enabled || exporting!=null || held!=null)
             return false;
         SetDrawer(false);
+        foreach(var flight in noteRestores.ToArray()) flight.Cancel();
         resizing=edge;
         resizeDown=PointToScreen(client);
         resizeStart=RectangleToScreen(ClientRectangle);
@@ -181,10 +183,15 @@ sealed partial class Shelf
                 if(proposedPanelSize.Height!=oldSize.Height) { preferredNotebookHeight=proposedPanelSize.Height; notebookCompact=false; }
             }
             UsePanelSize(proposedPanelSize);
+            List<NoteEntry> collapsedNotes=notebookOpen && proposedPanelSize.Height<oldSize.Height
+                ?CollapseOverflowingNotes(proposedPanelSize.Height):null;
             if(!Save()) {
                 preferredPanelSize=oldPreferred;
                 preferredNotebookHeight=oldNotesBase; notebookWindowHeight=oldNotesHeight; notebookCompact=oldCompact;
                 panelSize=oldSize; panelPlacementPending=false;
+                if(collapsedNotes!=null) foreach(var note in collapsedNotes) {
+                    note.Expanded=true; note.Reveal=1; UpdateNoteAccessibility(note);
+                }
                 for(int i=0;i<oldPositions.Length;i++) items[i].Position=oldPositions[i];
                 if(!staged) MovePanel(resizeStart,host);
                 scroll=oldScroll;
@@ -192,6 +199,10 @@ sealed partial class Shelf
                 if(transition!=null) { transition.Dispose(); transition=null; }
             } else {
                 CancelEmptyNoteRecall();
+                if(collapsedNotes!=null && collapsedNotes.Count>0) {
+                    notebookDirty=true;
+                    FlushNotebook();
+                }
             }
             UpdateMask(true);
             var before=transition; transition=null;
@@ -210,6 +221,26 @@ sealed partial class Shelf
             SyncNotebookEditor();
             Invalidate();
         }
+    }
+    List<NoteEntry> CollapseOverflowingNotes(int height) {
+        if(notebookLoadFailed || notes.Count==0) return null;
+        float available=Math.Max(0,height-NoteListTop-NoteBottomInset);
+        float total=NotesContentHeight(true);
+        if(total<=available) return null;
+        List<NoteEntry> collapsed=null;
+        for(int i=notes.Count-1;i>=0 && total>available;i--) {
+            var note=notes[i];
+            if(note.Removing || !note.Expanded) continue;
+            note.Expanded=false;
+            note.Reveal=0;
+            if(note.TitleInput.Focused || note.Editor.Focused) ActiveControl=addNoteButton;
+            UpdateNoteAccessibility(note);
+            total-=NoteBodyHeight(note);
+            if(collapsed==null) collapsed=new List<NoteEntry>();
+            collapsed.Add(note);
+        }
+        if(collapsed!=null) SyncNotebookEditor();
+        return collapsed;
     }
     void DrawResizeGrips(Graphics g,RectangleF face) {
         float x=face.Left+3.5f,y=(Header+face.Bottom)*.5f;

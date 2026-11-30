@@ -66,7 +66,7 @@ sealed partial class Shelf
         if(action<0 && drawerBounds.Contains(p)) return;
         SetDrawer(false);
         if(action==2) RestoreLastNote();
-        if(action==3) Hide();
+        if(action==3) HideToTray();
         if(action==4) Close();
     }
     static void DrawerLabel(Graphics g,string text,float size,Color color,RectangleF box,bool centered=false) {

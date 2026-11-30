@@ -48,7 +48,7 @@ sealed partial class Shelf : Form
     Point grab,down,original;
     bool dragging,obstructed,autoArrangeConflict,organizing,shuttingDown,organizeHover,nextTypeDescending;
     IntPtr desktopTypeOrder;
-    int queuedOrganizes;
+    int queuedOrganizes,layoutFailureStreak;
     string loadError;
     [StructLayout(LayoutKind.Sequential)]
     struct Edges {
@@ -113,16 +113,17 @@ sealed partial class Shelf : Form
         tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); tray.Text="Orbit"; tray.Visible=true;
         menu.Items.Add("打开暂存区",null,delegate { Reveal(); });
         menu.Items.Add("整理桌面图标",null,delegate { OrganizeIcons(); });
-        var manual=menu.Items.Add("暂停桌面自动排列",null,delegate { CheckLayout(2); });
+        var manual=menu.Items.Add("暂停桌面自动排列",null,delegate { CheckLayout(2,true); });
         menu.Items.Add(themeMenu);
-        menu.Items.Add("隐藏到托盘",null,delegate { Hide(); });
+        menu.Items.Add("隐藏到托盘",null,delegate { HideToTray(); });
         menu.Items.Add("退出 Orbit",null,delegate { Close(); });
         menu.Opening+=delegate { manual.Visible=autoArrangeConflict; };
         tray.ContextMenuStrip=menu;
         InitializeNotebook();
         tray.MouseClick+=delegate(object s,MouseEventArgs e){ if(e.Button==MouseButtons.Left) Reveal(); };
         Shown+=delegate {
-            CheckLayout(); if(loadError!=null) Notify(loadError); timer.Start();
+            UpdateMemoryPressure();
+            CheckLayout(1,true); if(loadError!=null) Notify(loadError); timer.Start();
             organizeWait=ThreadPool.RegisterWaitForSingleObject(organize,delegate {
                 try { BeginInvoke(new Action(OrganizeIcons)); }
                 catch(InvalidOperationException) { }
@@ -131,6 +132,7 @@ sealed partial class Shelf : Form
         organizeTimer.Tick+=delegate { PollDesktopTypeSort(); };
         timer.Tick+=delegate {
             if(organizing || shuttingDown) return;
+            UpdateMemoryPressure();
             if(reveal.WaitOne(0)) Reveal(); else if(Visible && !Capture && exporting==null && !menu.Visible) CheckLayout();
         };
     }
@@ -215,18 +217,43 @@ sealed partial class Shelf : Form
         if(RectangleToScreen(ClientRectangle)==target || MovePanel(target,host)) UsePanelSize(size);
         return true;
     }
-    void CheckLayout(int mode=1) {
+    void CheckLayout(int mode=1,bool immediate=false) {
         if(shuttingDown || resizing!=ResizeEdge.None || notebookMotion.Enabled || noteLayoutMotion.Enabled || panelResizeFrames.Enabled) return;
         bool docked=DockCorner();
         int blocked=0;
         int result=docked?CheckCorner(new Edges(RectangleToScreen(ClientRectangle)),
             new Edges(Screen.PrimaryScreen.WorkingArea),mode,out blocked):-1;
-        autoArrangeConflict=result==1 && blocked>0;
+        bool conflict=result==1 && blocked>0;
         bool ok=result>=0 && blocked==0;
-        if(!ok && !obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中暂停。Orbit 退出时恢复。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
-        obstructed=!ok; UpdateMask(ok);
+        if(ok) {
+            layoutFailureStreak=0;
+            autoArrangeConflict=false;
+            obstructed=false;
+            UpdateMask(true);
+            return;
+        }
+        layoutFailureStreak++;
+        int required=result<0?3:2;
+        if(!obstructed && !immediate && layoutFailureStreak<required) return;
+        autoArrangeConflict=conflict;
+        if(!obstructed) Notify(autoArrangeConflict?"桌面自动排列占用了右上角，可在托盘菜单中暂停。Orbit 退出时恢复。":"桌面右上角暂时无法腾空，Orbit 已收起。腾出空间后会自动显示。");
+        obstructed=true; UpdateMask(false);
     }
-    void Reveal() { Show(); CheckLayout(); }
+    void HideToTray() {
+        SetDrawer(false);
+        if(composition && Visible && maskVisible==true) {
+            panelDirty=true;
+            PaintLayeredPanel();
+        }
+        Hide();
+    }
+    void Reveal() {
+        SetDrawer(false);
+        panelDirty=true;
+        Show();
+        CheckLayout(1,true);
+        if(composition && Visible && maskVisible==true) PaintLayeredPanel();
+    }
     void OrganizeIcons() {
         FinishPanelResizeMotion();
         if(shuttingDown || resizing!=ResizeEdge.None) return;

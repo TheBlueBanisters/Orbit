@@ -12,7 +12,7 @@ sealed partial class Shelf
     {
         public readonly string Id;
         public string Title,Text;
-        public bool Expanded,Copied,Removing,RemovalReady,TapDragged;
+        public bool Expanded,Copied,Removing,RemovalReady,Restoring,RestoreExpanded,TapDragged;
         public int ToneIndex;
         public Point TapDown;
         public readonly RecallTaps DeleteTaps=new RecallTaps(4,1000);
@@ -95,7 +95,6 @@ sealed partial class Shelf
         readonly bool ruled;
         static readonly Color MaskBackground=Color.Magenta;
         Bitmap printed;
-        int[] pixels;
         Color ink;
         bool inline,dirty=true,paintedCaret,composing;
         int wheelRemainder;
@@ -111,9 +110,15 @@ sealed partial class Shelf
             Multiline=multiline; BorderStyle=BorderStyle.None; WordWrap=multiline;
             AcceptsReturn=multiline; MaxLength=0;
             Visible=false;
-            GotFocus+=delegate { shelf.Invalidate(); };
-            LostFocus+=delegate { shelf.Invalidate(); };
+            GotFocus+=delegate { if(!inline) Invalidate(); shelf.Invalidate(); };
+            LostFocus+=delegate { if(!inline) Invalidate(); shelf.Invalidate(); };
             blink.Tick+=delegate { if(paintedCaret!=ShowCaret) shelf.Invalidate(); };
+        }
+        Color CueColor {
+            get {
+                if(ruled) return shelf.NotebookCueInk;
+                return Focused?NoteTint(shelf.NotebookCueInk,shelf.NoteSurface,.24f):shelf.NotebookInk;
+            }
         }
         public void SetLayerVisible(bool show,Rectangle viewport) {
             SetNoteVisibility(this,show,viewport);
@@ -149,7 +154,7 @@ sealed partial class Shelf
                 var state=g.Save();
                 g.TranslateTransform(target.X,target.Y);
                 g.ScaleTransform(1/scale,1/scale);
-                using(var brush=new SolidBrush(ruled?shelf.NotebookCueInk:shelf.NotebookInk))
+                using(var brush=new SolidBrush(CueColor))
                 using(var format=new StringFormat(StringFormatFlags.NoWrap) { LineAlignment=StringAlignment.Center })
                     g.DrawString(cue,Font,brush,new RectangleF(2,0,ClientSize.Width-2,Font.Height),format);
                 g.Restore(state);
@@ -191,13 +196,12 @@ sealed partial class Shelf
         }
         public void ReleasePrintedText() {
             if(printed!=null) { printed.Dispose(); printed=null; }
-            pixels=null; dirty=true;
+            dirty=true;
         }
         void UpdatePrintedText() {
             if(printed==null || printed.Size!=ClientSize) {
                 if(printed!=null) printed.Dispose();
                 printed=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppPArgb);
-                pixels=new int[printed.Width*printed.Height];
                 dirty=true;
             }
             if(!dirty) return;
@@ -207,7 +211,8 @@ sealed partial class Shelf
                 try { SendMessage(Handle,0x0318,dc,new IntPtr(0x0c)); }
                 finally { local.ReleaseHdc(dc); }
             }
-            TintNativeTextMask(printed,pixels,ink);
+            TintNativeTextMask(printed,ink);
+            if(shelf.lowMemory) ReleaseTextMaskScratch();
             dirty=false;
         }
         protected override void OnTextChanged(EventArgs e) {
@@ -261,7 +266,7 @@ sealed partial class Shelf
             using(var g=Graphics.FromHwnd(Handle)) {
                 if(ruled) PaintRules(g,ClientRectangle,1);
                 if(!composing && TextLength==0)
-                    TextRenderer.DrawText(g,cue,Font,new Rectangle(2,0,ClientSize.Width-2,Font.Height),shelf.NotebookCueInk,
+                    TextRenderer.DrawText(g,cue,Font,new Rectangle(2,0,ClientSize.Width-2,Font.Height),CueColor,
                         TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
                 shelf.PaintNativeNotebookFade(g,Bounds);
             }

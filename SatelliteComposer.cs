@@ -473,7 +473,6 @@ sealed partial class Shelf
             readonly Stopwatch caretClock=Stopwatch.StartNew();
             readonly uint caretBlinkTime=GetCaretBlinkTime();
             Bitmap glyphs;
-            int[] pixels;
             Color glyphInk;
             bool composing,dirty=true,caretPainted;
 
@@ -548,7 +547,6 @@ sealed partial class Shelf
                 if(glyphs==null || glyphs.Size!=ClientSize) {
                     if(glyphs!=null) glyphs.Dispose();
                     glyphs=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppPArgb);
-                    pixels=new int[glyphs.Width*glyphs.Height];
                     dirty=true;
                 }
                 if(!dirty && glyphInk==ink) return;
@@ -558,7 +556,8 @@ sealed partial class Shelf
                     try { SendMessage(Handle,PrintClient,dc,new IntPtr(0x0c)); }
                     finally { g.ReleaseHdc(dc); }
                 }
-                TintNativeTextMask(glyphs,pixels,ink);
+                TintNativeTextMask(glyphs,ink);
+                if(shelf.lowMemory) ReleaseTextMaskScratch();
                 glyphInk=ink; dirty=false;
             }
             protected override void Dispose(bool disposing) {
@@ -862,13 +861,13 @@ sealed partial class Shelf
             if(returning==0) fade*=1-Smooth(Fraction((landing-185)/(ReceiverMs-185)));
             float echo=(1-Smooth(Fraction(landing/340)))*impactOpacity;
             Color accent=directArrival?tone:SatelliteLook.OrbitColor(tone);
-            Color surfaceColor=Color.FromArgb((int)Mix(panel.R,34,.58f*echo),
+            Color surfaceColor=shelf.IsDay?panel:Color.FromArgb((int)Mix(panel.R,34,.58f*echo),
                 (int)Mix(panel.G,40,.58f*echo),(int)Mix(panel.B,47,.58f*echo));
             var g=layer.Graphics;
             g.Clear(Color.Transparent); SatelliteLook.Setup(g,Zoom);
             var center=new PointF(ClientSize.Width/(2*Zoom),ClientSize.Height/(2*Zoom));
             if(fade>0) {
-                using(var plate=Rounded(Centered(new SizeF(31,30),center),9))
+                if(!shelf.IsDay) using(var plate=Rounded(Centered(new SizeF(31,30),center),9))
                 using(var fill=new SolidBrush(Alpha(surfaceColor,.96f*fade)))
                 using(var outline=new Pen(Alpha(edge,.20f*fade),1/Zoom)) {
                     g.FillPath(fill,plate); g.DrawPath(outline,plate);

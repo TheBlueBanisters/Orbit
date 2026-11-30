@@ -10,6 +10,8 @@ sealed partial class Shelf
 {
     static readonly int[] NoteNightAccents={0x69caff,0x4bd7ec,0x38ddc7,0x82c7f3,0x5acfe0};
     static readonly int[] NoteDayAccents={0xd7a52b,0xeca044,0xef813b,0xddae45,0xe59a3c};
+    static readonly float[] RailPasses={1f,0f};
+    readonly List<Rectangle> notebookEffectAreas=new List<Rectangle>();
     NoteEntry hoveredNote;
     double notebookAmbientStamp;
     bool notebookHoverAnimating;
@@ -18,14 +20,14 @@ sealed partial class Shelf
     Color NoteBoard { get { return ThemeColor(0x151e23,0xf5f8fa); } }
     Color NoteFooterAccent { get { return ThemeColor(0x4ec9dc,0xd8a737); } }
     Color NoteAccent(NoteEntry note) { return ThemeColor(NoteNightAccents[note.ToneIndex],NoteDayAccents[note.ToneIndex]); }
-    const float NoteEdgeFadeHeight=14;
+    const float NoteEdgeFadeHeight=9;
     Bitmap notebookFadeStrip;
     int[] notebookFadePixels;
 
     float NotebookEdgeFadeStrength {
         get {
             float beyond=0;
-            foreach(var note in notes) if(!note.Removing)
+            foreach(var note in notes) if(!note.Removing && !note.Restoring)
                 beyond=Math.Max(beyond,NoteCardBounds(note).Bottom-NoteViewport.Bottom);
             return Smooth(Fraction(beyond/8));
         }
@@ -122,7 +124,7 @@ sealed partial class Shelf
         float length=Math.Abs(inner-outer);
         if(length<4) return;
         var core=NoteTint(accent,Color.White,Mix(.18f,.05f,daylight));
-        foreach(float halo in new[]{1f,0f}) {
+        foreach(float halo in RailPasses) {
             float alpha=opacity*(halo>0?.16f:1);
             using(var brush=new LinearGradientBrush(new PointF(outer,y),new PointF(inner,y),Color.Transparent,Color.Transparent)) {
                 brush.InterpolationColors=new ColorBlend {
@@ -133,9 +135,9 @@ sealed partial class Shelf
             }
         }
     }
-    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-18,PanelHeight-47,36,36); } }
+    RectangleF NoteAddBounds { get { return new RectangleF(PanelWidth*.5f-18,PanelHeight-42,36,36); } }
     RectangleF NoteGlowViewport {
-        get { return RectangleF.FromLTRB(ShadowInset+1,Header+9,PanelWidth-ShadowInset-1,PanelHeight-NoteBottomInset+6); }
+        get { return RectangleF.FromLTRB(ShadowInset+1,Header+9,PanelWidth-ShadowInset-1,PanelHeight-NoteBottomInset+4); }
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
 
@@ -209,7 +211,7 @@ sealed partial class Shelf
         if(window!=Handle && !IsChild(Handle,window)) return null;
         var local=Logical(PointToClient(point));
         if(!NoteViewport.Contains(local)) return null;
-        return notes.Find(note=>!note.Removing && NoteCardBounds(note).Contains(local));
+        return notes.Find(note=>!note.Removing && !note.Restoring && NoteCardBounds(note).Contains(local));
     }
     void AdvanceNotebookAmbient() {
         if(shuttingDown || Disposing || IsDisposed) return;
@@ -227,8 +229,7 @@ sealed partial class Shelf
             if(Math.Abs(note.Hover-goal)<.003f) note.Hover=goal;
             else notebookHoverAnimating=true;
         }
-        if(satelliteButtonFrames!=null)
-            satelliteButtonFrames.Interval=notebookHoverAnimating?16:NormalSatelliteFrameMs;
+        UpdateSatelliteFrameInterval();
     }
     void RefreshNotebookHover() {
         if(shuttingDown || Disposing || IsDisposed) return;
@@ -238,44 +239,44 @@ sealed partial class Shelf
         if(composition) QueueFrame(true);
         else Invalidate();
     }
-    IEnumerable<NoteEntry> VisibleNotebookNotes() {
-        foreach(var note in notes) {
-            if(note.Removing) continue;
-            var card=NoteCardBounds(note);
-            if(card.Bottom<NoteViewport.Top || card.Top>NoteViewport.Bottom) continue;
-            yield return note;
-        }
+    void AddNotebookEffectArea(List<Rectangle> areas,RectangleF logical,Rectangle clip) {
+        var pixel=Rectangle.Intersect(PanelPixels(logical),clip);
+        if(!pixel.IsEmpty) areas.Add(pixel);
     }
-    IEnumerable<Rectangle> NotebookEffectAreas() {
-        if(!notebookOpen) yield break;
+    void CollectNotebookEffectAreas(List<Rectangle> areas) {
+        areas.Clear();
+        if(!notebookOpen) return;
         var clip=PanelPixels(NoteGlowViewport);
-        if(!drawerOpen) foreach(var note in VisibleNotebookNotes()) {
-            var c=NoteCardBounds(note);
-            var areas=new[]{
-                new RectangleF(c.Left-6,c.Top-6,c.Width+12,14),
-                new RectangleF(c.Left-6,c.Bottom-8,c.Width+12,16),
-                new RectangleF(c.Left-6,c.Top+8,14,Math.Max(0,c.Height-16)),
-                new RectangleF(c.Right-8,c.Top+8,14,Math.Max(0,c.Height-16)),
-                new RectangleF(c.Left+NoteStarInset-16,NoteHeaderCenter(c)-16,32,32)
-            };
-            foreach(var area in areas) {
-                var pixel=Rectangle.Intersect(PanelPixels(area),clip);
-                if(!pixel.IsEmpty) yield return pixel;
+        if(!drawerOpen) {
+            for(int i=0;i<notes.Count;i++) {
+                var note=notes[i];
+                if(note.Removing || note.Restoring) continue;
+                var c=NoteCardBounds(note);
+                if(c.Bottom<NoteViewport.Top || c.Top>NoteViewport.Bottom) continue;
+                AddNotebookEffectArea(areas,new RectangleF(c.Left-6,c.Top-6,c.Width+12,14),clip);
+                AddNotebookEffectArea(areas,new RectangleF(c.Left-6,c.Bottom-8,c.Width+12,16),clip);
+                AddNotebookEffectArea(areas,new RectangleF(c.Left-6,c.Top+8,14,Math.Max(0,c.Height-16)),clip);
+                AddNotebookEffectArea(areas,new RectangleF(c.Right-8,c.Top+8,14,Math.Max(0,c.Height-16)),clip);
+                AddNotebookEffectArea(areas,new RectangleF(c.Left+NoteStarInset-16,NoteHeaderCenter(c)-16,32,32),clip);
             }
         }
         var footer=NoteAddBounds; footer.Inflate(7,7);
-        yield return PanelPixels(footer);
+        var footerPixels=PanelPixels(footer);
+        if(!footerPixels.IsEmpty) areas.Add(footerPixels);
     }
     void DrawNotebookAmbient(Graphics g) {
         if(!notebookOpen || drawerOpen) return;
+        if(lowMemory) { PaintNotebookAmbient(g); return; }
         DrawNotebookClipped(g,PaintNotebookAmbient);
     }
     void PaintNotebookAmbient(Graphics g) {
-        AdvanceNotebookAmbient();
         var saved=g.Save();
         g.SetClip(NoteGlowViewport,CombineMode.Intersect);
-        foreach(var note in VisibleNotebookNotes()) {
+        for(int i=0;i<notes.Count;i++) {
+            var note=notes[i];
+            if(note.Removing || note.Restoring) continue;
             var card=NoteCardBounds(note);
+            if(card.Bottom<NoteViewport.Top || card.Top>NoteViewport.Bottom) continue;
             var haloBounds=card; haloBounds.Inflate(6,6);
             if(!g.IsVisible(haloBounds)) continue;
             var accent=NoteAccent(note);
@@ -321,7 +322,7 @@ sealed partial class Shelf
         PaintNotebookStar(g,center,6.9f,accent,opacity,lit?.38f:.19f+.04f*pulse);
         using(var ring=new Pen(Alpha(accent,(lit?.63f:.39f)*opacity),1.05f))
             g.DrawEllipse(ring,center.X-9.2f,center.Y-9.2f,18.4f,18.4f);
-        float angle=(float)(HeaderAnimationSeconds*24%360);
+        float angle=(float)(HeaderAnimationSeconds*54%360);
         using(var halo=new Pen(Alpha(accent,(lit?.11f:.055f)*opacity),4.2f))
         using(var ring=new Pen(Alpha(accent,(lit?.98f:.87f)*opacity),lit?1.55f:1.3f) {
             StartCap=LineCap.Round,EndCap=LineCap.Round

@@ -12,7 +12,7 @@ sealed partial class Shelf
     const int SatelliteLimit=5;
     const int SatellitePassThrough=0x00000020;
     int SatelliteButtonCenter { get { return PanelWidth-66; } }
-    const int NormalSatelliteFrameMs=40;
+    const int NormalSatelliteFrameMs=40, LowMemorySatelliteFrameMs=120;
     readonly List<Satellite> satellites=new List<Satellite>();
     readonly List<SatelliteComposer> drafts=new List<SatelliteComposer>();
     readonly List<SatelliteFlight> satelliteFlights=new List<SatelliteFlight>();
@@ -80,7 +80,8 @@ sealed partial class Shelf
                 Invalidate(HeaderGlyphBounds());
                 if(flipButton!=null && flipButton.Visible) flipButton.Invalidate();
                 if(notebookOpen) {
-                    foreach(var area in NotebookEffectAreas()) Invalidate(area);
+                    CollectNotebookEffectAreas(notebookEffectAreas);
+                    for(int i=0;i<notebookEffectAreas.Count;i++) Invalidate(notebookEffectAreas[i]);
                     if(addNoteButton.Visible) addNoteButton.Invalidate();
                 }
             }
@@ -90,8 +91,16 @@ sealed partial class Shelf
         uint process;
         return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out process)!=0 && process==headerAnimationOwner;
     }
+    void UpdateSatelliteFrameInterval() {
+        if(satelliteButtonFrames==null) return;
+        int idle=lowMemory?LowMemorySatelliteFrameMs:NormalSatelliteFrameMs;
+        int active=lowMemory?32:16;
+        int target=notebookHoverAnimating?active:idle;
+        if(satelliteButtonFrames.Interval!=target) satelliteButtonFrames.Interval=target;
+    }
     void UpdateSatelliteButtonTimer() {
         if(!ready) return;
+        UpdateSatelliteFrameInterval();
         satelliteButtonFrames.Enabled=Visible && maskVisible==true && SystemInformation.IsMenuAnimationEnabled;
         UpdateRecyclerClock();
     }

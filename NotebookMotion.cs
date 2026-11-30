@@ -35,7 +35,7 @@ sealed partial class Shelf
             float destinationBottom=destinationY+NoteRowHeight+(note.Expanded?NoteBodyHeight(note):0);
             float top=Math.Min(current.Top,destinationY),bottom=Math.Max(current.Bottom,destinationBottom);
             destinationY+=NoteExtent(note,true);
-            if(note.Removing || bottom<NoteListTop || top>visibleBottom) continue;
+            if(note.Removing || note.Restoring || bottom<NoteListTop || top>visibleBottom) continue;
             note.MotionTitle=new Bitmap((int)Math.Ceiling(note.Row.Width*scale),(int)Math.Ceiling(NoteRowHeight*scale),
                 PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(note.MotionTitle)) {
@@ -91,7 +91,7 @@ sealed partial class Shelf
         var point=Logical(client);
         if(!NoteViewport.Contains(point)) return false;
         foreach(var note in notes) {
-            if(note.Removing) continue;
+            if(note.Removing || note.Restoring) continue;
             if(NoteActionBounds(note.Row,true).Contains(point)) { CopyNote(note); return true; }
             if(NoteActionBounds(note.Row,false).Contains(point)) {
                 ToggleNote(note);
@@ -121,7 +121,7 @@ sealed partial class Shelf
         g.SetClip(NoteViewport,CombineMode.Intersect);
         foreach(var note in notes) {
             var row=note.Row;
-            if(note.Removing) continue;
+            if(note.Removing || note.Restoring) continue;
             if(row.Top>NoteViewport.Bottom || row.Bottom+NoteBodyHeight(note)*note.Reveal<NoteViewport.Top || !g.IsVisible(NoteCardBounds(note))) continue;
             PaintNoteCard(g,note,row);
             var raster=g.Save();
