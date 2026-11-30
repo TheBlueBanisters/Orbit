@@ -7,6 +7,16 @@
 <p align="center"><strong>🪐 Windows 桌面的轻盈暂存区、翻面记事板与悬浮提醒卫星</strong></p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Platform Windows 10 / 11 x64">
+  <img src="https://img.shields.io/badge/Runtime-.NET%20Framework%204.x-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="Runtime .NET Framework 4.x">
+  <img src="https://img.shields.io/badge/Native-C%2B%2B%20%2B%20Win32%20Shell-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="Native C++ + Win32 Shell">
+  <img src="https://img.shields.io/badge/UI-WinForms%20%2B%20GDI%2B-2EB872?style=flat-square" alt="UI WinForms + GDI+">
+  <a href="https://github.com/TheBlueBanisters/Orbit/stargazers">
+    <img src="https://img.shields.io/github/stars/TheBlueBanisters/Orbit?style=flat-square&logo=github&color=E5A93C" alt="GitHub Stars">
+  </a>
+</p>
+
+<p align="center">
   <a href="#-核心亮点">🌟 核心亮点</a> ·
   <a href="#-快速开始">🚀 快速开始</a> ·
   <a href="#-使用指南">📖 使用指南</a> ·
